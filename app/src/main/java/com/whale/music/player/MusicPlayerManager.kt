@@ -67,29 +67,63 @@ class MusicPlayerManager @Inject constructor(
     /** 播放过但拿不到声音的曲目（链接失效等），同一次队列里不再回头试 */
     private val failedMediaIds = mutableSetOf<String>()
 
+    /** 占位曲目后台解析中：每秒重查一次，最多等 30 秒（解析是每批 6 首并发跑的） */
+    private var skipWaitJob: Job? = null
+    private var skipWaitAttempts = 0
+
     /**
      * 占位曲目（在线歌尚未解析出链接，uri 为空）或解析后又失效的曲目播不了：
      * 从当前下标往后找第一首能播的；整队都播不了就停住，别在错误里打转。
      *
-     * 有了它，播放队列可以和歌单保持完全一致 —— 播到播不了的自动让路。
+     * 两个关键分支（都是「歌放完不自动下一首」的元凶）：
+     * 1. **后面还有占位在解析** → 不立刻停，等 1 秒重查，解析完成自动续上；
+     * 2. **链接失效出错后** → 播放器停在 IDLE，`seekTo` 只改目标不会开播，
+     *    必须补 `prepare()` 才会真的继续播下一首。
      */
-    private fun skipUnresolved(mediaController: MediaController) {
+    private fun skipUnresolved(mediaController: MediaController, recheck: Boolean = false) {
         if (!mediaController.isConnected || mediaController.mediaItemCount == 0) return
+        if (!recheck) {
+            skipWaitAttempts = 0
+            skipWaitJob?.cancel()
+        }
         var index = mediaController.currentMediaItemIndex.coerceAtLeast(0)
         var guard = 0
+        var hasPending = false
         while (index < mediaController.mediaItemCount && guard++ < mediaController.mediaItemCount) {
             val id = mediaController.getMediaItemAt(index).mediaId
             val song = songsById[id]
             val playable = song != null && song.uri.isNotBlank() && id !in failedMediaIds
             if (playable) break
+            // 空 uri 且没被判死的 = 后台正在解析的占位曲
+            if (song != null && song.uri.isBlank() && id !in failedMediaIds) hasPending = true
             index++
         }
         if (index >= mediaController.mediaItemCount) {
+            if (hasPending && skipWaitAttempts < SKIP_WAIT_MAX_ATTEMPTS) {
+                scheduleSkipRecheck(mediaController)
+                return
+            }
             mediaController.pause()
             return
         }
         if (index != mediaController.currentMediaItemIndex) {
             mediaController.seekTo(index, 0L)
+        }
+        // 出错后播放器在 IDLE：seekTo 只是改目标，补 prepare 才会从目标续播
+        if (mediaController.playbackState == Player.STATE_IDLE) {
+            mediaController.prepare()
+        }
+    }
+
+    /** 1 秒后重查一次占位解析进度；用户手动暂停了就不越权续播 */
+    private fun scheduleSkipRecheck(mediaController: MediaController) {
+        skipWaitAttempts++
+        skipWaitJob?.cancel()
+        skipWaitJob = scope.launch {
+            delay(1_000)
+            if (controller !== mediaController || !mediaController.isConnected) return@launch
+            if (!mediaController.playWhenReady) return@launch
+            skipUnresolved(mediaController, recheck = true)
         }
     }
 
@@ -242,6 +276,8 @@ class MusicPlayerManager @Inject constructor(
         queueCount = songs.size
         songsById = songs.associateBy { it.id.toString() }
         failedMediaIds.clear()
+        skipWaitJob?.cancel()
+        skipWaitAttempts = 0
         coverUrls.putAll(extraCovers)
         val safeIndex = startIndex.coerceIn(songs.indices)
         val snapshot = songs.toList()
@@ -321,6 +357,8 @@ class MusicPlayerManager @Inject constructor(
     }
 
     fun togglePlay() = withController { player ->
+        // 链接失效停在 IDLE 时 play() 只改开关不发声，先 prepare 拉起来
+        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
         if (player.isPlaying) player.pause() else player.play()
     }
 
@@ -330,6 +368,7 @@ class MusicPlayerManager @Inject constructor(
         } else if (player.mediaItemCount > 0 && _playMode.value == PlayMode.SEQUENCE) {
             player.seekToDefaultPosition(0)
         }
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
     }
 
     fun previous() = withController { player ->
@@ -340,6 +379,7 @@ class MusicPlayerManager @Inject constructor(
         } else if (player.mediaItemCount > 0 && _playMode.value == PlayMode.SEQUENCE) {
             player.seekToDefaultPosition(player.mediaItemCount - 1)
         }
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
     }
 
     fun seekTo(fraction: Float) = withController { player ->
@@ -548,6 +588,8 @@ class MusicPlayerManager @Inject constructor(
         const val PROGRESS_INTERVAL_MS = 500L
         const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
         const val POSITION_SAVE_INTERVAL_MS = 5_000L
+        /** 占位曲解析等待：每秒重查一次的上限（约 30 秒后仍没得播才停） */
+        const val SKIP_WAIT_MAX_ATTEMPTS = 30
         const val KEY_QUEUE_IDS = "queue_ids"
         const val KEY_CURRENT_MEDIA_ID = "current_media_id"
         const val KEY_POSITION = "position_ms"
