@@ -117,16 +117,52 @@ class LxSourceManager @Inject constructor(
         }
     }
 
-    /** 校验 + 落盘 + 刷新列表；返回 null = 成功 */
+    /**
+     * 校验 + 落盘 + 刷新列表；返回 null = 成功。
+     *
+     * 校验方式是**真跑一遍脚本**（沙箱探测），不用 `text.contains("musicUrl")` 这种子串检查：
+     * 混淆过的洛雪脚本（如 lx-玉宁熙-Pro）会把 "musicUrl" 编码进字符串表，
+     * 源码里根本没有这个字面量 —— 子串检查会把能用的脚本误判成「不是洛雪脚本」。
+     * 真探测还能顺带抓出「执行就报错」「没导出任何音源」的坏脚本，错误信息也更准。
+     */
     private fun saveScript(name: String, text: String): String? {
-        if (!text.contains("musicUrl")) {
-            return "这不像洛雪音源脚本（没有 musicUrl 方法）"
-        }
+        if (text.isBlank()) return "脚本内容是空的"
         val id = "s${System.currentTimeMillis().toString(36)}"
+        val rt = LxRuntime(context)
+        // 与 runtimeFor 同款：后台线程 runBlocking 等主线程里的 WebView 编译回调；导入是一次性操作，给 15s 兜底
+        val probe = runCatching {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                    kotlinx.coroutines.suspendCancellableCoroutine<LxRuntime.Probe> { cont ->
+                        rt.loadScript(text, headerInfoJson(name, text)) { p ->
+                            // 超时取消后 WebView 回调可能迟到：吞掉重复恢复，不许炸主线程
+                            runCatching { cont.resumeWith(Result.success(p)) }
+                        }
+                    }
+                }
+            }
+        }.getOrNull()
+        when {
+            probe == null -> {
+                rt.destroy()
+                return "脚本校验超时或运行时异常"
+            }
+            !probe.ok -> {
+                rt.destroy()
+                return "脚本无法运行：${probe.error ?: "未知错误"}"
+            }
+            !probe.hasMusicUrl -> {
+                rt.destroy()
+                return "脚本没有取流能力（缺少 musicUrl）"
+            }
+        }
+        // 校验通过：落盘；探测用的沙箱直接转正，导入完即可搜可播
         File(dir, "$id.js").writeText(text)
         File(dir, "$id.meta").writeText(
             JSONObject().put("name", name.removeSuffix(".js")).put("enabled", true).toString()
         )
+        runtimes[id] = rt
+        probes[id] = probe
         refreshList()
         return null
     }

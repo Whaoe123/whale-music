@@ -11,14 +11,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.random.Random
 
 /**
@@ -35,66 +40,151 @@ import kotlin.random.Random
  * 3. **噪点抖动**：最上层铺 2%~3% 的白色噪点（Dithering），把色带打散。
  */
 @Composable
-fun StageGradient(accent: Color, modifier: Modifier = Modifier) {
-    // 三色阶：高光 / 中间调 / 暗角（都带主色，绝不纯黑）
-    val highlight = lerp(accent, Color.White, 0.62f)
-    val mid = accent
-    // 深色封面的主色可能本身就接近黑：给暗部一个「抬底」，最低也是带蓝调的深灰
-    val edge = lerp(lerp(accent, Color(0xFF121212), 0.78f), Color(0xFF1B1E26), 0.30f)
-    val vignette = lerp(edge, Color(0xFF101116), 0.40f)
+fun StageGradient(
+    accent: Color,
+    modifier: Modifier = Modifier,
+    /** 光晕圆心（相对坐标 0..1），一般就是封面的位置 */
+    glowCenter: Offset = Offset(0.5f, 0.36f),
+    /** 光晕强度 0..1（叠加在底色上的高光亮度） */
+    glowIntensity: Float = 0.55f,
+    /** 色彩弥散度 0..1（越大晕染越柔和） */
+    diffusion: Float = 0.45f,
+    /** 暗角深度 0..0.5（有上限，防止死黑） */
+    vignetteDepth: Float = 0.26f
+) {
+    // 主色先做「饱和度 + 明度」提升：渐变中心不能是封面原色那种灰调
+    val vivid = boostColor(accent)
+    val highlight = lerp(vivid, Color.White, 0.42f)
+    // 边缘 = 主色的深色版（降低明度、保留饱和度）—— 暗部依然是彩色，不发脏
+    val deep = deepColor(vivid)
+    val deepest = deepColor(vivid, value = 0.16f)
 
-    Canvas(modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val long = max(w, h)
+    val glow = glowIntensity.coerceIn(0f, 1f)
+    val diff = diffusion.coerceIn(0f, 1f)
+    val vig = vignetteDepth.coerceIn(0f, 0.5f)
+    // 弥散：API 31+ 走真正的高斯模糊，低版本靠更大的渐变半径近似
+    val canBlur = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val blurDp = (diff * 26f).dp
+    val spread = 0.78f + diff * 0.35f
 
-        // 底色：带主色的深灰（保留一点封面纹理，不压成死黑）
-        drawRect(edge.copy(alpha = 0.58f))
+    Box(modifier.fillMaxSize()) {
+        // ── 色彩层（会被弥散模糊）──
+        Canvas(
+            Modifier
+                .fillMaxSize()
+                .then(
+                    if (canBlur && diff > 0.02f) {
+                        Modifier.blur(blurDp, BlurredEdgeTreatment.Rectangle)
+                    } else Modifier
+                )
+        ) {
+            val w = size.width
+            val h = size.height
+            val long = max(w, h)
+            val cx = w * glowCenter.x
+            val cy = h * glowCenter.y
 
-        // 主追光：左上，最亮的一团
-        drawRect(
-            Brush.radialGradient(
-                colors = listOf(
-                    highlight.copy(alpha = 0.34f),
-                    mid.copy(alpha = 0.16f),
-                    Color.Transparent
+            // 底：主色深色版铺满（不是灰色蒙版）
+            drawRect(
+                Brush.verticalGradient(
+                    0f to deep.copy(alpha = 0.92f),
+                    0.55f to deep.copy(alpha = 0.80f),
+                    1f to deepest.copy(alpha = 0.96f),
+                    startY = 0f,
+                    endY = h
+                )
+            )
+
+            // 中心发散：高饱和主色向外柔和发散（强度随光晕设置）
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(
+                        vivid.copy(alpha = 0.34f + 0.30f * glow),
+                        vivid.copy(alpha = 0.18f + 0.14f * glow),
+                        Color.Transparent
+                    ),
+                    center = Offset(cx, cy),
+                    radius = long * spread * 0.78f
+                )
+            )
+
+            // 主追光：偏左上的一团更亮（高光色，带白）
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(
+                        highlight.copy(alpha = 0.16f + 0.26f * glow),
+                        vivid.copy(alpha = 0.10f + 0.10f * glow),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.30f, h * 0.20f),
+                    radius = long * spread * 0.70f
+                )
+            )
+        }
+
+        // ── 暗角层（保持清晰，不参与模糊）──
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val long = max(w, h)
+            drawRect(
+                Brush.radialGradient(
+                    0f to Color.Transparent,
+                    0.55f to Color.Transparent,
+                    1f to deepest.copy(alpha = vig * 1.6f),
+                    center = Offset(w / 2f, h / 2f),
+                    radius = long * 0.76f
+                )
+            )
+        }
+
+        // ── 光晕层：BlendMode.Screen 滤色叠加，边缘完全透明 ──
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val short = minOf(w, h)
+            val r = short * (0.55f + 0.15f * diff)
+            val c = Offset(w * glowCenter.x, h * glowCenter.y)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        vivid.copy(alpha = 0.18f + 0.42f * glow),
+                        vivid.copy(alpha = 0.08f + 0.20f * glow),
+                        vivid.copy(alpha = 0.02f + 0.05f * glow),
+                        Color.Transparent
+                    ),
+                    center = c,
+                    radius = r
                 ),
-                center = Offset(w * 0.26f, h * 0.18f),
-                radius = long * 0.82f
+                radius = r,
+                center = c,
+                blendMode = BlendMode.Screen
             )
-        )
-
-        // 副光：右下，中间调，拉开纵深感
-        drawRect(
-            Brush.radialGradient(
-                colors = listOf(mid.copy(alpha = 0.26f), mid.copy(alpha = 0.06f), Color.Transparent),
-                center = Offset(w * 0.76f, h * 0.66f),
-                radius = long * 0.60f
-            )
-        )
-
-        // 竖向多色阶：上清、中段提一点亮、底部带主色压深（有颜色，不是黑）
-        drawRect(
-            Brush.verticalGradient(
-                0f to Color.Transparent,
-                0.55f to mid.copy(alpha = 0.05f),
-                1f to edge.copy(alpha = 0.88f),
-                startY = 0f,
-                endY = h
-            )
-        )
-
-        // 四角带色暗角：把边缘收住，但保留色调
-        drawRect(
-            Brush.radialGradient(
-                0f to Color.Transparent,
-                0.58f to Color.Transparent,
-                1f to vignette.copy(alpha = 0.66f),
-                center = Offset(w / 2f, h / 2f),
-                radius = long * 0.74f
-            )
-        )
+        }
     }
+}
+
+/**
+ * 主色提亮提饱和（HSV：S×1.5、V×1.22，V 给个下限免得深色封面直接变灰）。
+ * 渐变中心用它，画面才有封面原本的艳丽感。
+ */
+fun boostColor(accent: Color, satBoost: Float = 1.52f, valueBoost: Float = 1.24f): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
+    hsv[1] = (hsv[1] * satBoost).coerceIn(0f, 1f)
+    hsv[2] = (hsv[2] * valueBoost).coerceIn(0.30f, 1f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+/**
+ * 主色的深色版：保留饱和度，只压明度 —— 边缘/暗角用它，避免出现灰色蒙版和死黑。
+ */
+fun deepColor(accent: Color, value: Float = 0.28f, satBoost: Float = 1.12f): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
+    hsv[1] = (hsv[1] * satBoost).coerceIn(0f, 1f)
+    hsv[2] = value
+    return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
 /** 2%~3% 白色噪点层：叠在渐变最上面，专门用来打散色带（Dithering） */

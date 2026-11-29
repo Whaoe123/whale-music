@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -93,6 +94,10 @@ fun SettingsScreen(
     // 底部导航栏 / 播放页开关（默认开启）
     val navBarEnabled by viewModel.navBarEnabled.collectAsState()
     val playerPageEnabled by viewModel.playerPageEnabled.collectAsState()
+    // 新版背景渲染（多光源 + 光晕 + 噪点）开关
+    val stageBackgroundEnabled by viewModel.stageBackground.collectAsState()
+    // 背景自定义调参面板
+    var showTuning by remember { mutableStateOf(false) }
     // 分区折叠：默认全部收起，点标题展开（页面更整洁）
     var secPlay by rememberSaveable { mutableStateOf(false) }
     var secUi by rememberSaveable { mutableStateOf(false) }
@@ -413,6 +418,54 @@ fun SettingsScreen(
                     )
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            SettingsDivider()
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("新版背景渲染", color = Color.White, fontSize = 15.sp)
+                    Text(
+                        "多光源渐变 + 封面光晕 + 噪点抖动；关掉回到旧的纯黑渐变",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = stageBackgroundEnabled,
+                    onCheckedChange = { viewModel.setStageBackground(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = Color(0xFF60A5FA),
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                        uncheckedThumbColor = Color.White.copy(alpha = 0.7f)
+                    )
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            SettingsDivider()
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("背景调参", color = Color.White, fontSize = 15.sp)
+                    Text(
+                        "底色 / 光晕 / 弥散 / 暗角。高级选项，不建议随意调整",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 11.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .clickable { showTuning = true }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text("调整", color = Color(0xFF7DD3FC), fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (showTuning) {
+            StageTuningPanel(onDismiss = { showTuning = false })
         }
 
         // ───────── 液态玻璃（全局玻璃材质：折射 / 厚度 / 色散 / 模糊 / 高光） ─────────

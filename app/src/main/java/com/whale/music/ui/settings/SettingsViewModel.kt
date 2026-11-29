@@ -84,6 +84,13 @@ class SettingsViewModel @Inject constructor(
     fun setPlayerPageEnabled(enabled: Boolean) =
         com.whale.music.util.DisplayPrefs.setPlayerPageEnabled(enabled)
 
+    // ───────── 新版背景渲染开关 ─────────
+
+    val stageBackground = com.whale.music.util.DisplayPrefs.stageBackground
+
+    fun setStageBackground(enabled: Boolean) =
+        com.whale.music.util.DisplayPrefs.setStageBackground(enabled)
+
     /**
      * 清理各类缓存：播放取址 / 歌词（含磁盘哨兵）/ 酷我搜索查询词 / lx 匹配。
      * 音质切换的地址缓存清理由 PlayerViewModel 负责，这里全量兜底。

@@ -54,6 +54,7 @@ class LxRuntime(private val context: Context) {
         val hasSearch: Boolean = false,
         val hasLyric: Boolean = false,
         val hasPic: Boolean = false,
+        val hasMusicUrl: Boolean = false,
         val qualitys: Map<String, List<String>> = emptyMap()
     )
 
@@ -195,6 +196,7 @@ class LxRuntime(private val context: Context) {
             hasSearch = json.optBoolean("hasSearch"),
             hasLyric = json.optBoolean("hasLyric"),
             hasPic = json.optBoolean("hasPic"),
+            hasMusicUrl = json.optBoolean("hasMusicUrl"),
             qualitys = qualitys
         )
     }

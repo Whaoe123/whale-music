@@ -233,6 +233,15 @@ fun PlayerScreen(
     }
     // 底部导航栏开关（设置页「界面」）：关掉后各页底部净空收缩
     val navBarOn by com.whale.music.util.DisplayPrefs.navBarEnabled.collectAsState()
+    // 新版背景渲染开关（设置 → 界面）：关掉回到旧的纯黑渐变
+    val stageBgOn by com.whale.music.util.DisplayPrefs.stageBackground.collectAsState()
+    // 背景调参（设置 → 界面 → 背景调参）
+    val stageBase by StageTuning.baseColor.collectAsState()
+    val stageGlow by StageTuning.glowIntensity.collectAsState()
+    val stageDiffusion by StageTuning.diffusion.collectAsState()
+    val stageVignette by StageTuning.vignette.collectAsState()
+    // 手动指定了底色就用它，否则跟随封面提取的主色
+    val stageAccent = stageBase ?: accent
     val songKey = com.whale.music.ui.lyrics.LyricPrefs.songKey(
         songNow?.albumId ?: 0L,
         songNow?.id ?: 0L
@@ -334,11 +343,31 @@ fun PlayerScreen(
                     fallback = painterResource(R.drawable.default_album_art)
                 )
             }
-            // 舞台追光：多光源 + 带色暗角（端点不用纯黑，避免死黑边）
-            StageGradient(accent = accent)
+            if (stageBgOn) {
+                // 新版：高饱和多光源 + 以封面为圆心的光晕（Bloom）
+                StageGradient(
+                    accent = stageAccent,
+                    glowIntensity = stageGlow,
+                    diffusion = stageDiffusion,
+                    vignetteDepth = stageVignette,
+                    // 光晕圆心跟着封面走：横屏封面在左栏，竖屏在中间偏上
+                    glowCenter = if (landscape) {
+                        androidx.compose.ui.geometry.Offset(0.18f, 0.34f)
+                    } else {
+                        androidx.compose.ui.geometry.Offset(0.5f, 0.36f)
+                    }
+                )
+            } else {
+                // 旧版：一层纯黑暗纱，饱和氛围光直接铺在模糊封面上
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.26f))
+                )
+            }
             // 动态氛围光：两团随封面主色慢移的色斑
             AuroraLayer(accent = accent)
-            // 底部压深（带主色，不是纯黑），保证标题 / 控件可读
+            // 底部压深：新版用主色深色版，旧版维持纯黑
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -348,14 +377,19 @@ fun PlayerScreen(
                         Brush.verticalGradient(
                             listOf(
                                 Color.Transparent,
-                                androidx.compose.ui.graphics.lerp(accent, Color(0xFF121212), 0.78f)
-                                    .copy(alpha = 0.82f)
+                                if (stageBgOn) {
+                                    deepColor(boostColor(stageAccent)).copy(alpha = 0.82f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.72f)
+                                }
                             )
                         )
                     )
             )
-            // 最后铺 2%~3% 白色噪点：打散大片渐变的色带（Dithering）
-            NoiseOverlay()
+            if (stageBgOn) {
+                // 最后铺 2%~3% 白色噪点：打散大片渐变的色带（Dithering）
+                NoiseOverlay()
+            }
         }
 
         // ── 内容层 ──
