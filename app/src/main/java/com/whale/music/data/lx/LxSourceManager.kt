@@ -417,7 +417,7 @@ class LxSourceManager @Inject constructor(
                 title = title,
                 artist = artist,
                 album = album,
-                coverUrl = firstText(m, "pic", "cover", "picUrl", "image") ?: "",
+                coverUrl = firstText(m, "pic", "cover", "picUrl", "image", "artwork") ?: "",
                 duration = duration
             )
         }

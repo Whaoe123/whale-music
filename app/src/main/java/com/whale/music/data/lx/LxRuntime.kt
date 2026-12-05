@@ -695,6 +695,61 @@ class LxRuntime(private val context: Context) {
                 try { return JSON.stringify(v===undefined?null:v); }
                 catch(e){ return JSON.stringify(String(v)); }
               };
+
+              // ── fetch 垫片：MusicFree 等插件的标准联网 API ──
+              // WebView 原生 fetch 会被 blockNetworkLoads 掐死，这里改走受控桥
+              //（与 lx.request 同一条出口，SSRF 校验与重定向逐跳校验都生效）。
+              window.fetch = function(input, init){
+                return new Promise(function(resolve, reject){
+                  try {
+                    var url = typeof input === 'string' ? input : (input && input.url) || '';
+                    var opts = init || {};
+                    var headers = {};
+                    var h = opts.headers;
+                    if (h) {
+                      if (Array.isArray(h)) {
+                        h.forEach(function(p){ if (p && p.length >= 2) headers[p[0]] = p[1]; });
+                      } else if (typeof h.forEach === 'function') {
+                        h.forEach(function(v, k){ headers[k] = v; });
+                      } else {
+                        Object.keys(h).forEach(function(k){ headers[k] = h[k]; });
+                      }
+                    }
+                    var req = {
+                      url: String(url),
+                      method: String(opts.method || 'GET').toUpperCase(),
+                      headers: headers,
+                      timeout: 30000
+                    };
+                    if (opts.body != null) req.body = String(opts.body);
+                    var resp = JSON.parse(WhaleLxBridge.request(JSON.stringify(req)));
+                    if (resp.error && !resp.statusCode) { reject(new Error(resp.error)); return; }
+                    var bin = atob(resp.body || '');
+                    var bytes = new Uint8Array(bin.length);
+                    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    var hdrs = resp.headers || {};
+                    var res = {
+                      ok: resp.statusCode >= 200 && resp.statusCode < 300,
+                      status: resp.statusCode || 0,
+                      statusText: '',
+                      url: String(url),
+                      headers: {
+                        get: function(name){
+                          var want = String(name).toLowerCase();
+                          for (var k in hdrs) { if (k.toLowerCase() === want) return hdrs[k]; }
+                          return null;
+                        },
+                        forEach: function(cb){ Object.keys(hdrs).forEach(function(k){ cb(hdrs[k], k); }); }
+                      },
+                      clone: function(){ return res; },
+                      arrayBuffer: function(){ return Promise.resolve(bytes.buffer); },
+                      text: function(){ return Promise.resolve(new TextDecoder('utf-8').decode(bytes)); },
+                      json: function(){ return Promise.resolve(JSON.parse(new TextDecoder('utf-8').decode(bytes))); }
+                    };
+                    resolve(res);
+                  } catch (e) { reject(e); }
+                });
+              };
             })();
         """.trimIndent()
 
@@ -722,9 +777,60 @@ class LxRuntime(private val context: Context) {
               if (!sources || typeof sources !== 'object') sources = {};
               var handlers = (state.handlers && state.handlers.request) || [];
 
+              // ── MusicFree 插件支持：适配成虚拟源 __mf__，复用 lx 全套调用管线 ──
+              // 插件导出 { searchMusic, getMusicUrl, getLyric?, getPic?, ... }，
+              // 这里做三件事：动作路由、音质词表映射（Whale 的 128k/flac → 插件的 standard/lossless…）、
+              // 返回值归一（字符串 → {url}，歌词字符串 → {lyric}）。
+              var mf = module.exports || {};
+              var isMusicFree = !Object.keys(sources).length && !handlers.length &&
+                (typeof mf.searchMusic === 'function' || typeof mf.getMusicUrl === 'function');
+              var MF_SOURCES = { __mf__: { qualitys: [] } };
+              var MF_QUALITY = {
+                '128k':'standard', '192k':'higher', '320k':'exhigh',
+                'flac':'lossless', 'flac24bit':'lossless', 'hires':'hires',
+                'master':'master', 'super':'super'
+              };
+              function mfCall(action, args) {
+                args = args || [];
+                if (action === 'musicSearch') {
+                  // 签名 searchMusic(query, page, type)；type 用 all，结果原样交回解析
+                  return Promise.resolve(
+                    mf.searchMusic(String(args[0] || ''), Number(args[1]) || 1, 'all')
+                  ).then(function(list){
+                    if (!Array.isArray(list)) list = (list && Array.isArray(list.data)) ? list.data : [];
+                    return list;
+                  });
+                }
+                if (action === 'musicUrl') {
+                  var q = MF_QUALITY[String(args[1] || '')] || 'exhigh';
+                  return Promise.resolve(mf.getMusicUrl(args[0], q)).then(function(r){
+                    if (typeof r === 'string') return r ? { url: r } : null;
+                    return (r && typeof r.url === 'string') ? r : null;
+                  });
+                }
+                if (action === 'lyric') {
+                  if (typeof mf.getLyric !== 'function') return null;
+                  return Promise.resolve(mf.getLyric(args[0], args[1])).then(function(r){
+                    if (typeof r === 'string') return r ? { lyric: r } : null;
+                    return r || null;
+                  });
+                }
+                if (action === 'pic') {
+                  var pic = (typeof mf.getPic === 'function')
+                    ? mf.getPic(args[0])
+                    : (args[0] && args[0].artwork);
+                  return Promise.resolve(pic).then(function(r){
+                    if (typeof r === 'string') return r ? { url: r } : null;
+                    return r || null;
+                  });
+                }
+                return Promise.reject(new Error('音源不支持 ' + action));
+              }
+
               window.__lxRuntime = {
                 sources: sources,
                 call: function(src, action, args){
+                  if (src === '__mf__') return mfCall(action, args);
                   var entry = sources[src];
                   if (handlers.length) {
                     return (async function(){
@@ -754,6 +860,20 @@ class LxRuntime(private val context: Context) {
                 if (typeof e.musicUrl === 'function') out.hasMusicUrl = true;
               });
               if (handlers.length) out.hasMusicUrl = true;
+              if (isMusicFree) {
+                // MusicFree 插件必须同时有搜索与取流：搜索结果就是插件认识的 musicItem，
+                // 缺一个都没法在「歌名匹配出来的曲目」和「插件条目」之间搭桥
+                if (typeof mf.searchMusic !== 'function' || typeof mf.getMusicUrl !== 'function') {
+                  return JSON.stringify({ error: 'MusicFree 插件需要同时具备 searchMusic 和 getMusicUrl' });
+                }
+                out.sources = MF_SOURCES;
+                out.hasSearch = true;
+                out.hasMusicUrl = true;
+                out.hasLyric = typeof mf.getLyric === 'function';
+                out.hasPic = typeof mf.getPic === 'function' || !!mf.artwork;
+                out.format = 'musicfree';
+                return JSON.stringify(out);
+              }
               if (!Object.keys(out.sources).length && !handlers.length) {
                 return JSON.stringify({ error: '脚本没有导出任何音源（既没有 sources 也没有注册 request 事件）' });
               }
