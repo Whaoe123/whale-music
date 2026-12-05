@@ -940,9 +940,11 @@ class LxRuntime(private val context: Context) {
                 args = args || [];
                 if (action === 'musicSearch') {
                   if (!mfSearchName) return Promise.reject(new Error('音源不支持搜索'));
-                  // 签名 search(query, page, type)；type 用 all，结果原样交回解析
+                  // 搜索类型必须用插件自己声明的（MusicFree 规范是 'music'，不是 'all'——
+                  // 传错类型插件会直接返回空列表，表现为"搜不到歌"）
+                  var searchType = String(mf.defaultSearchType || 'music');
                   return Promise.resolve(
-                    mf[mfSearchName](String(args[0] || ''), Number(args[1]) || 1, 'all')
+                    mf[mfSearchName](String(args[0] || ''), Number(args[1]) || 1, searchType)
                   ).then(function(list){
                     if (!Array.isArray(list)) list = (list && Array.isArray(list.data)) ? list.data : [];
                     return list;
@@ -950,7 +952,27 @@ class LxRuntime(private val context: Context) {
                 }
                 if (action === 'musicUrl') {
                   if (!mfUrlName) return Promise.reject(new Error('音源不支持取流'));
-                  var q = MF_QUALITY[String(args[1] || '')] || 'exhigh';
+                  // 音质词表两套：插件声明了 supportedQualities 就在它词表里挑
+                  // （新版用 128k/flac 这套，经典用 standard/lossless 这套）；
+                  // 词表里没有这个档位 → 返回 null，交给外层降级链试下一档
+                  var wq = String(args[1] || '');
+                  var CANDIDATES = {
+                    '128k': ['128k', 'standard'], '192k': ['192k', 'higher'],
+                    '320k': ['320k', 'exhigh'], 'flac': ['flac', 'lossless'],
+                    'flac24bit': ['flac24bit', 'lossless', 'flac'], 'hires': ['hires']
+                  };
+                  var cands = CANDIDATES[wq] || [wq];
+                  var declared = (Array.isArray(mf.supportedQualities) && mf.supportedQualities.length)
+                    ? mf.supportedQualities : null;
+                  var q = null;
+                  if (declared) {
+                    for (var ci = 0; ci < cands.length; ci++) {
+                      if (declared.indexOf(cands[ci]) >= 0) { q = cands[ci]; break; }
+                    }
+                    if (q == null) return null;
+                  } else {
+                    q = MF_QUALITY[wq] || 'exhigh';
+                  }
                   return Promise.resolve(mf[mfUrlName](args[0], q)).then(function(r){
                     if (typeof r === 'string') return r ? { url: r } : null;
                     return (r && typeof r.url === 'string') ? r : null;
