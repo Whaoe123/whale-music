@@ -209,6 +209,7 @@ fun PlayerScreen(
     LaunchedEffect(currentSong?.id) {
         // 切歌：清旧歌词再取新。顺序：本地同名 .lrc → 磁盘哨兵 → 网易 → 酷我/lx 兜底
         lyrics = emptyList()
+        viewModel.setLyricLines(emptyList())
         val song = currentSong
         if (song != null) {
             lyrics = com.whale.music.data.remote.LyricSource.load(
@@ -217,6 +218,8 @@ fun PlayerScreen(
                 audioUri = song.uri,
                 extra = { viewModel.fallbackLyric(song) }
             )
+            // 推给播放器：通知第二行 / 锁屏副标题显示当前歌词行
+            viewModel.setLyricLines(lyrics)
         }
     }
 

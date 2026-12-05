@@ -3,6 +3,7 @@ package com.whale.music.player
 import android.content.Context
 import android.os.Bundle
 import androidx.annotation.OptIn
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
@@ -28,6 +29,15 @@ class StableMediaNotificationProvider(
     private val appContext = context.applicationContext
 
     private val delegate = object : DefaultMediaNotificationProvider(appContext) {
+        /**
+         * 通知第二行优先显示**当前歌词行**（由 MusicPlayerManager 随换行写进
+         * metadata.subtitle，元数据变化会触发通知重建）；没有歌词时回落歌手名（原行为）。
+         * 下拉通知 / 部分厂商锁屏的副标题位置都能看到。
+         */
+        override fun getNotificationContentText(metadata: MediaMetadata): CharSequence? =
+            metadata.subtitle?.takeIf { it.isNotBlank() }
+                ?: super.getNotificationContentText(metadata)
+
         override fun getMediaButtons(
             session: MediaSession,
             playerCommands: Player.Commands,

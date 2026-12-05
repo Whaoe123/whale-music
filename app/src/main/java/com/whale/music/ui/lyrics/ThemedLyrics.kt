@@ -57,10 +57,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -496,6 +499,20 @@ fun StageLyrics(
                                     modifier = Modifier.padding(bottom = 4.dp)
                                 )
                             }
+                            // 当前句逐字点亮（按字数估算节奏，与 Ceru 同款）；
+                            // 没有逐字时间轴也照样逐字，唱完整行立即全亮
+                            val mainText: AnnotatedString = if (isCurrent && line.text.isNotEmpty()) {
+                                litAnnotatedText(
+                                    text = line.text,
+                                    lineStartMs = line.timeMs,
+                                    lineEndMs = nextTimes[index] ?: durationMs,
+                                    positionMs = smoothPos.value + offsetMs,
+                                    bright = color,
+                                    dim = color.copy(alpha = color.alpha * 0.35f)
+                                )
+                            } else {
+                                AnnotatedString(line.text)
+                            }
                             if (style == LyricStyle.VINYL) {
                                 Row(
                                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
@@ -515,7 +532,7 @@ fun StageLyrics(
                                         )
                                     )
                                     Text(
-                                        line.text, color = color,
+                                        mainText, color = color,
                                         style = TextStyle(
                                             fontSize = font.sp,
                                             lineHeight = (font * 1.38f).sp,
@@ -527,7 +544,7 @@ fun StageLyrics(
                                 }
                             } else {
                                 Text(
-                                    line.text, color = color,
+                                    mainText, color = color,
                                     style = TextStyle(
                                         fontSize = font.sp,
                                         lineHeight = (font * 1.38f).sp,
@@ -586,6 +603,25 @@ fun StageLyrics(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 逐字点亮富文本：每个字按估算进度在「暗 → 行色」之间取色（当前句专用） */
+private fun litAnnotatedText(
+    text: String,
+    lineStartMs: Long,
+    lineEndMs: Long,
+    positionMs: Long,
+    bright: Color,
+    dim: Color
+): AnnotatedString {
+    val prog = wordLightProgress(text, lineStartMs, lineEndMs, positionMs)
+    return buildAnnotatedString {
+        for (i in text.indices) {
+            withStyle(SpanStyle(color = lerpColor(dim, bright, prog[i]))) {
+                append(text[i])
             }
         }
     }

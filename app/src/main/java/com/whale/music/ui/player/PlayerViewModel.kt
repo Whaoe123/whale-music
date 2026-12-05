@@ -88,6 +88,10 @@ class PlayerViewModel @Inject constructor(
     /** 按毫秒跳进度（歌词点句跳转） */
     fun seekToMs(ms: Long) = playerManager.seekToMs(ms)
 
+    /** 歌词推给播放器：通知第二行/锁屏副标题随播放显示当前歌词行 */
+    fun setLyricLines(lines: List<com.whale.music.data.remote.LyricLine>) =
+        playerManager.setLyricLines(lines)
+
     /**
      * 写入选择并**立刻清掉已解析地址与 EAPI 缓存** ——
      * 不清缓存就会继续播旧档位的地址，选项等于没选。

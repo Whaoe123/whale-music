@@ -67,6 +67,23 @@ class MusicPlayerManager @Inject constructor(
     /** 播放过但拿不到声音的曲目（链接失效等），同一次队列里不再回头试 */
     private val failedMediaIds = mutableSetOf<String>()
 
+    /** 当前歌词（播放页加载后推入）；当前行写进媒体元数据 subtitle → 通知第二行/锁屏显示 */
+    private var lyricLines: List<com.whale.music.data.remote.LyricLine> = emptyList()
+
+    /** 上次推送的歌词行（防重复 replaceMediaItem） */
+    private var lastPushedLyric: String? = null
+
+    /**
+     * 播放页推入歌词：进度循环据此把「当前行」刷进媒体元数据。
+     * 推空列表 = 清掉上一首的歌词残留。
+     */
+    fun setLyricLines(lines: List<com.whale.music.data.remote.LyricLine>) {
+        lyricLines = lines
+        lastPushedLyric = null
+        // 立刻按当前位置推一次（没歌词时会把上一首的残留清掉）
+        controller?.let { syncProgress(it) }
+    }
+
     /** 占位曲目后台解析中：每秒重查一次，最多等 30 秒（解析是每批 6 首并发跑的） */
     private var skipWaitJob: Job? = null
     private var skipWaitAttempts = 0
@@ -480,6 +497,43 @@ class MusicPlayerManager @Inject constructor(
         if (kotlin.math.abs(safePosition - lastPersistedPosition) >= POSITION_SAVE_INTERVAL_MS) {
             persistPosition(safePosition)
         }
+        updateNowPlayingLyric(player, safePosition)
+    }
+
+    /**
+     * 把「当前歌词行」推进媒体元数据的 subtitle：
+     * 通知第二行（StableMediaNotificationProvider 覆写）与锁屏副标题据此显示歌词。
+     *
+     * 只在换行时 replaceMediaItem（约 3~5 秒一次）；subtitle 变化会触发
+     * 元数据事件 → 通知自动重建，不需要动播放状态。
+     */
+    private fun updateNowPlayingLyric(player: Player, positionMs: Long) {
+        val item = player.currentMediaItem ?: return
+        val text = if (lyricLines.isEmpty()) {
+            ""
+        } else {
+            val idx = lyricLines.indexOfLast { it.timeMs <= positionMs + 200 }
+            if (idx < 0) "" else lyricLines[idx].text
+        }
+        if (text == lastPushedLyric) return
+        val base = item.mediaMetadata
+        // 本来就没歌词也不用推（免得每次开播都白白 replace 一次）
+        if (text.isEmpty() && base.subtitle == null) {
+            lastPushedLyric = ""
+            return
+        }
+        if (base.subtitle?.toString() == text) {
+            lastPushedLyric = text
+            return
+        }
+        val song = playlist.getOrNull(player.currentMediaItemIndex) ?: return
+        player.replaceMediaItem(
+            player.currentMediaItemIndex,
+            item.buildUpon()
+                .setMediaMetadata(mediaMetadataFor(song, text.ifEmpty { null }))
+                .build()
+        )
+        lastPushedLyric = text
     }
 
     private fun startProgressLoop() {
@@ -497,22 +551,29 @@ class MusicPlayerManager @Inject constructor(
         progressJob = null
     }
 
+    /**
+     * 曲目的媒体元数据 —— 队列入队与「歌词副标题」更新共用同一套字段，
+     * 保证 replaceMediaItem 重建元数据时不丢封面/专辑等信息。
+     * @param lyric 当前歌词行；写进 subtitle（通知第二行与锁屏副标题读它），null = 不带
+     */
+    private fun mediaMetadataFor(song: Song, lyric: String? = null): MediaMetadata =
+        MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(song.artist)
+            .setAlbumTitle(song.album)
+            .setIsPlayable(true)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setArtworkUri(
+                coverUrls[song.id.toString()]?.toUri()
+                    ?: CoverResolver.resolveSong(song.id, song.albumId)
+            )
+            .apply { if (!lyric.isNullOrBlank()) setSubtitle(lyric) }
+            .build()
+
     private fun toMediaItem(song: Song): MediaItem = MediaItem.Builder()
         .setMediaId(song.id.toString())
         .setUri(song.uri)
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(song.title)
-                .setArtist(song.artist)
-                .setAlbumTitle(song.album)
-                .setIsPlayable(true)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                .setArtworkUri(
-                    coverUrls[song.id.toString()]?.toUri()
-                        ?: CoverResolver.resolveSong(song.id, song.albumId)
-                )
-                .build()
-        )
+        .setMediaMetadata(mediaMetadataFor(song))
         .build()
 
     private suspend fun restorePlaylistIfNeeded(mediaController: MediaController) {

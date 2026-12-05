@@ -151,3 +151,32 @@ fun stageTime(ms: Long): String {
     val sec = ms.coerceAtLeast(0L) / 1000
     return "${(sec / 60).toString().padStart(2, '0')}:${(sec % 60).toString().padStart(2, '0')}"
 }
+
+/**
+ * 逐字点亮进度（**按字数估算**，与 Ceru 同款策略）——没有逐字时间轴的音源都走这条：
+ * 把 [lineStartMs, lineEndMs] 这段时长按字符数均分，返回每个字符的点亮量 0..1：
+ * 已唱的字 = 1，当前字线性渐变，未唱的字 = 0；唱完整行立即全亮。
+ *
+ * 以后接入真实逐字源（网易 yrc / QQ qrc）时，只需把这里的估算值
+ * 换成真实时间轴查表，渲染层不用动。
+ *
+ * @return 与 text 等长的数组；text 为空返回空数组
+ */
+fun wordLightProgress(text: String, lineStartMs: Long, lineEndMs: Long, positionMs: Long): FloatArray {
+    val n = text.length
+    if (n == 0) return FloatArray(0)
+    val out = FloatArray(n)
+    if (lineEndMs <= lineStartMs) {
+        // 没有时长信息：过了起点就整行亮
+        val lit = if (positionMs >= lineStartMs) 1f else 0f
+        out.fill(lit)
+        return out
+    }
+    val p = ((positionMs - lineStartMs).toDouble() / (lineEndMs - lineStartMs))
+        .toFloat().coerceIn(0f, 1f)
+    val f = p * n
+    for (i in 0 until n) {
+        out[i] = (f - i).coerceIn(0f, 1f)
+    }
+    return out
+}
