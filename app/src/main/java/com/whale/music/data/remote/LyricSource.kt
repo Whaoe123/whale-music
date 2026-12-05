@@ -7,8 +7,11 @@ import android.provider.MediaStore
 import com.whale.music.ncm.NcmHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -16,7 +19,7 @@ import java.nio.charset.CodingErrorAction
 data class LyricLine(val timeMs: Long, val text: String)
 
 /**
- * 歌词源 — 四级：本地同名 .lrc → 磁盘哨兵 → 网易（匿名可用）→ 酷我 / lx 脚本兜底。
+ * 歌词源 — 五级：本地同名 .lrc → 磁盘哨兵 → 网易 → 酷我 / lx 脚本 → LrcLib 云库。
  * 本地歌曲、在线歌曲通用。
  *
  * 负缓存策略（Sonance 同款防限流）：
@@ -106,8 +109,22 @@ object LyricSource {
                 return@withContext lines
             }
         }
-        // 只有「网易明确说没词」才写空哨兵；传输失败留着下次重试
-        if (net != null) writeDisk(key, "")
+        // ⑤ 云歌词库 LrcLib（lrclib.net 公开免费接口）：前面全空才来，
+        //    弱网下 4s 短超时快速跳过，不拖累正常播放链路
+        val cloud: String? = try {
+            fetchLrcLib(title, artist)
+        } catch (e: Exception) {
+            null
+        }
+        if (!cloud.isNullOrBlank()) {
+            val lines = parseLrc(cloud)
+            if (lines.isNotEmpty()) {
+                writeDisk(key, cloud)
+                return@withContext lines.also { memory[key] = it }
+            }
+        }
+        // 只有「网易与 LrcLib 都明确说没词」才写空哨兵；任一传输失败留着下次重试
+        if (net != null && cloud != null) writeDisk(key, "")
         emptyList()
     }
 
@@ -239,6 +256,56 @@ object LyricSource {
         // tv=-1 已经把译文一并返回了；不取白不取 —— 有译文就并到同一行
         val tlrc = json.optJSONObject("tlyric")?.optString("lyric").orEmpty()
         return if (tlrc.isBlank()) lrc else mergeTranslation(lrc, tlrc)
+    }
+
+    /**
+     * LrcLib 云歌词库（lrclib.net，公开免费、无需账号、无风控）。
+     * 按「歌名 + 歌手」搜索，取第一条歌名对得上的同步歌词（LRC）。
+     *
+     * @return null = 传输失败（不缓存，下次重试）；"" = 明确没有；非空 = LRC 原文
+     */
+    private fun fetchLrcLib(title: String, artist: String): String? {
+        val url = "https://lrclib.net/api/search?track_name=" +
+            URLEncoder.encode(title, "UTF-8") +
+            "&artist_name=" + URLEncoder.encode(artist, "UTF-8")
+        val code: Int
+        val body: String?
+        try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            // 弱网（Cloudflare 抖动）下快速失败，别让没词的歌卡住播放链路
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 6_000
+            // 接口要求带可识别的 UA；匿名可用，没有账号体系
+            conn.setRequestProperty(
+                "User-Agent",
+                "WhaleMusic/1.0 (github.com/Whaoe123/whale-music)"
+            )
+            conn.setRequestProperty("Accept", "application/json")
+            code = conn.responseCode
+            body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.use { it.readBytes().toString(Charsets.UTF_8) }
+            conn.disconnect()
+        } catch (e: Exception) {
+            return null
+        }
+        if (code == 404) return ""
+        if (code !in 200..299 || body.isNullOrBlank()) return null
+        val arr = try {
+            JSONArray(body)
+        } catch (e: Exception) {
+            return null
+        }
+        for (i in 0 until arr.length()) {
+            val rec = arr.optJSONObject(i) ?: continue
+            if (rec.optBoolean("instrumental")) continue
+            val synced = rec.optString("syncedLyrics")
+            if (synced.isBlank()) continue
+            // 歌名对得上才认账：搜索是模糊的，别把别家的词贴过来
+            val hit = rec.optString("trackName")
+            if (hit.isNotBlank() && !SongMatcher.similar(title, hit)) continue
+            return synced
+        }
+        return ""
     }
 
     /**
