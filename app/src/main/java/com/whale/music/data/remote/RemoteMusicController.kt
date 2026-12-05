@@ -131,7 +131,9 @@ class RemoteMusicController @Inject constructor(
     private suspend fun directUrl(song: RemoteSong): String? {
         val track = toMatchTrack(song)
         return when (song.source) {
+            // 自己的脚本取不到流 → 降级逐脚本试（第一个真正出声的算数）
             "lx" -> lxManager.playUrl(song, lxQuality())
+                ?: lxManager.playViaScripts(track, lxQuality())
             "bili" -> BiliSource.playUrl(song.rid)
             "kw" -> KwSource.playUrl(song.rid)
                 // 这条 rid 失效了 → 按「歌名 + 歌手」在酷我重新核对一条活的
@@ -145,7 +147,7 @@ class RemoteMusicController @Inject constructor(
         "ncm" -> matchNcm(track)?.let { ncmUrlOf(it) }
         "bili" -> matchBili(track)?.let { BiliSource.playUrl(it.rid) }
         "kw" -> matchKw(track)?.rid?.let { KwSource.playUrl(it) }
-        "lx" -> lxManager.matchLx(track)?.let { lxManager.playUrl(it, lxQuality()) }
+        "lx" -> lxManager.playViaScripts(track, lxQuality())
         else -> null
     }
 

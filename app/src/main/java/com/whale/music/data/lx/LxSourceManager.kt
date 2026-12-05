@@ -60,9 +60,9 @@ class LxSourceManager @Inject constructor(
     private val musicInfo = ConcurrentHashMap<String, JSONObject>()
     private val infoFile = File(dir, "music_info.json")
 
-    /** 会话内匹配缓存（与酷我 kwMatchCache 同思路：命中/未命中都记） */
-    private val matchHit = ConcurrentHashMap<String, RemoteSong>()
-    private val matchMiss = ConcurrentHashMap.newKeySet<String>()
+    /** 会话内匹配缓存：`trackId|scriptId` → 命中曲目 / 未命中集合（按脚本隔离，取流失败不连坐） */
+    private val scriptHits = ConcurrentHashMap<String, RemoteSong>()
+    private val scriptMisses = ConcurrentHashMap.newKeySet<String>()
 
     init {
         runCatching {
@@ -536,29 +536,55 @@ class LxSourceManager @Inject constructor(
      * 与酷我同一套 [SongMatcher] 三重核对，宁可不播也不播错。
      */
     suspend fun matchLx(track: QsTrack): RemoteSong? = withContext(Dispatchers.IO) {
-        matchHit[track.id]?.let { return@withContext it }
-        if (track.id in matchMiss) return@withContext null
         for (script in _scripts.value.filter { it.enabled }) {
-            val wantArtist = track.artist.takeIf { SongMatcher.meaningfulArtist(it) }.orEmpty()
-            val queries = buildList {
-                if (wantArtist.isNotBlank()) add("${track.title} $wantArtist".trim())
-                if (track.title.isNotBlank()) add(track.title)
-            }.distinct()
-            for (q in queries) {
-                val hits = runCatching { search(q, script.id, 20) }.getOrDefault(emptyList())
-                val best = SongMatcher.pickBest(hits, track) ?: continue
-                matchHit[track.id] = best.first
-                return@withContext best.first
-            }
+            pickForScript(script, track)?.let { return@withContext it }
         }
-        matchMiss += track.id
         null
+    }
+
+    /**
+     * lx 取流：**按脚本顺序逐个「核对 + 取流」，第一个真正出声的算数**。
+     *
+     * 为什么不能只用 matchLx：第一个脚本可能「搜得到但取不到流」
+     * （比如 QQ 聚合源对这首歌没版权），只试它一个就报"拿不到链接"，
+     * 后面明明能播的脚本（酷我/汽水插件）永远轮不到 —— 歌单点播就卡死在第一个。
+     */
+    suspend fun playViaScripts(track: QsTrack, quality: String): String? = withContext(Dispatchers.IO) {
+        for (script in _scripts.value.filter { it.enabled }) {
+            val hit = pickForScript(script, track) ?: continue
+            val url = runCatching { playUrl(hit, quality) }.getOrNull()
+            if (!url.isNullOrBlank()) return@withContext url
+        }
+        null
+    }
+
+    /**
+     * 单脚本内「搜索 + 核对」。结果按 `trackId|scriptId` 记缓存：
+     * 某个脚本搜不到（或取流失败后重试）不会连坐其它脚本。
+     */
+    private suspend fun pickForScript(script: LxScript, track: QsTrack): RemoteSong? {
+        val key = "${track.id}|${script.id}"
+        scriptHits[key]?.let { return it }
+        if (key in scriptMisses) return null
+        val wantArtist = track.artist.takeIf { SongMatcher.meaningfulArtist(it) }.orEmpty()
+        val queries = buildList {
+            if (wantArtist.isNotBlank()) add("${track.title} $wantArtist".trim())
+            if (track.title.isNotBlank()) add(track.title)
+        }.distinct()
+        for (q in queries) {
+            val hits = runCatching { search(q, script.id, 20) }.getOrDefault(emptyList())
+            val best = SongMatcher.pickBest(hits, track) ?: continue
+            scriptHits[key] = best.first
+            return best.first
+        }
+        scriptMisses += key
+        return null
     }
 
     /** 全量清缓存（设置页「清理缓存」用） */
     fun clearCaches() {
-        matchHit.clear()
-        matchMiss.clear()
+        scriptHits.clear()
+        scriptMisses.clear()
     }
 
     // ───────── 工具 ─────────
