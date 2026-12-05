@@ -12,7 +12,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -147,9 +147,13 @@ class MusicPlayerService : MediaLibraryService() {
         val player = ExoPlayer.Builder(this)
             .setRenderersFactory(SinkRenderersFactory(this, audioSink))
             .setMediaSourceFactory(
-                // B 站 CDN（bilivideo.com）实测拒绝移动 UA / 缺 Referer 的请求：一律 403。
+                // 远程流过播放缓存（512MB LRU，边播边存）；本地文件直读不进缓存。
+                // 上游 DefaultDataSource + BiliAwareHttpFactory：
+                // B 站 CDN（bilivideo.com）实测拒绝移动 UA / 缺 Referer 的请求：一律 403，
                 // 本地文件与其它音源不受影响 —— 只对 bilibili 域注入桌面 UA + Referer。
-                DefaultMediaSourceFactory(DefaultDataSource.Factory(this, BiliAwareHttpFactory()))
+                DefaultMediaSourceFactory(
+                    CacheRoutingFactory(this, BiliAwareHttpFactory(), PlaybackCache.get(this))
+                )
             )
             .build().apply {
             setAudioAttributes(

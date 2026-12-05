@@ -103,6 +103,7 @@ class SettingsViewModel @Inject constructor(
                 KwSource.clearCaches()
                 com.whale.music.data.remote.BiliSource.clearCaches()
                 lxManager.clearCaches()
+                com.whale.music.player.PlaybackCache.evictAll()
             }
             // Toast 要在主线程弹
             withContext(Dispatchers.Main) { onDone() }
