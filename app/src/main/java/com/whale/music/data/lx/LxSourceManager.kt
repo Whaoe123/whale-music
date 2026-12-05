@@ -44,7 +44,9 @@ class LxSourceManager @Inject constructor(
     data class LxScript(
         val id: String,
         val name: String,
-        val enabled: Boolean
+        val enabled: Boolean,
+        /** 脚本版本（meta 里记录，市场用来判断有没有更新） */
+        val version: String = ""
     )
 
     private val dir = File(context.filesDir, "lx_sources").apply { mkdirs() }
@@ -87,13 +89,16 @@ class LxSourceManager @Inject constructor(
     }
 
     /** 从直链在线导入（洛雪脚本常见分发方式是 .js 直链）；返回 null = 成功 */
-    suspend fun importFromUrl(url: String): String? = withContext(Dispatchers.IO) {
+    /** 从直链在线导入（洛雪脚本常见 .js 直链）；返回 null = 成功。
+     *  @param nameHint 市场安装时用目录里的插件名（保证与市场条目对得上，更新检测才准） */
+    suspend fun importFromUrl(url: String, nameHint: String? = null): String? = withContext(Dispatchers.IO) {
         val u = url.trim()
         if (!u.startsWith("http://") && !u.startsWith("https://")) {
             return@withContext "只支持 http(s) 链接"
         }
         try {
-            val conn = (URL(u).openConnection() as java.net.HttpURLConnection).apply {
+            // 中文文件名的直链必须编码（Java URL 不会代劳）
+            val conn = (URL(PluginMarket.encodeUrl(u)).openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 15_000
                 readTimeout = 20_000
                 instanceFollowRedirects = true
@@ -106,9 +111,10 @@ class LxSourceManager @Inject constructor(
             val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
             conn.disconnect()
             if (text.isBlank()) return@withContext "下载到的脚本是空的"
-            // 名字：脚本头 @name，没有就用链接文件名
-            val name = Regex("@name\\s+(.+)")
-                .find(text)?.groupValues?.get(1)?.trim()
+            // 名字：市场提示名 → 脚本头 @name → 链接文件名
+            val name = nameHint?.takeIf { it.isNotBlank() }
+                ?: Regex("@name\\s+(.+)")
+                    .find(text)?.groupValues?.get(1)?.trim()
                 ?: u.substringAfterLast('/').substringBefore('?')
                     .removeSuffix(".js").ifBlank { "在线音源" }
             saveScript(name, text)
@@ -127,14 +133,17 @@ class LxSourceManager @Inject constructor(
      */
     private fun saveScript(name: String, text: String): String? {
         if (text.isBlank()) return "脚本内容是空的"
-        val id = "s${System.currentTimeMillis().toString(36)}"
+        val cleanName = name.removeSuffix(".js")
+        // 同名已存在 = 覆盖更新：沿用 id 与启用状态，不产生重复条目
+        val existing = _scripts.value.firstOrNull { it.name == cleanName }
+        val id = existing?.id ?: "s${System.currentTimeMillis().toString(36)}"
         val rt = LxRuntime(context)
         // 与 runtimeFor 同款：后台线程 runBlocking 等主线程里的 WebView 编译回调；导入是一次性操作，给 15s 兜底
         val probe = runCatching {
             kotlinx.coroutines.runBlocking {
                 kotlinx.coroutines.withTimeoutOrNull(15_000L) {
                     kotlinx.coroutines.suspendCancellableCoroutine<LxRuntime.Probe> { cont ->
-                        rt.loadScript(text, headerInfoJson(name, text)) { p ->
+                        rt.loadScript(text, headerInfoJson(cleanName, text)) { p ->
                             // 超时取消后 WebView 回调可能迟到：吞掉重复恢复，不许炸主线程
                             runCatching { cont.resumeWith(Result.success(p)) }
                         }
@@ -156,10 +165,20 @@ class LxSourceManager @Inject constructor(
                 return "脚本没有取流能力（缺少 musicUrl）"
             }
         }
+        // 版本：探针给的（MusicFree 模块字段）→ 脚本头 @version（lx 惯例）
+        val version = probe.version.ifBlank {
+            Regex("@version\\s+(.+)").find(text)?.groupValues?.get(1)?.trim().orEmpty()
+        }
         // 校验通过：落盘；探测用的沙箱直接转正，导入完即可搜可播
+        // 更新场景：旧沙箱先作废（代码换了），再挂新沙箱
+        runtimes.remove(id)?.destroy()
+        probes.remove(id)
         File(dir, "$id.js").writeText(text)
         File(dir, "$id.meta").writeText(
-            JSONObject().put("name", name.removeSuffix(".js")).put("enabled", true).toString()
+            JSONObject().put("name", cleanName)
+                .put("enabled", existing?.enabled ?: true)
+                .put("version", version)
+                .toString()
         )
         runtimes[id] = rt
         probes[id] = probe
@@ -193,7 +212,8 @@ class LxSourceManager @Inject constructor(
         return files.mapNotNull { f ->
             val id = f.name.removeSuffix(".js")
             val meta = readMeta(id)
-            LxScript(id, meta.optString("name", id), meta.optBoolean("enabled", true))
+            LxScript(id, meta.optString("name", id), meta.optBoolean("enabled", true),
+                meta.optString("version"))
         }.sortedBy { it.name }
     }
 

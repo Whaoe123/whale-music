@@ -58,12 +58,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.whale.music.R
+import com.whale.music.data.lx.MarketItem
 import com.whale.music.ncm.NcmLevel
 import com.whale.music.ui.player.PlayerViewModel
 import com.whale.music.update.UpdateViewModel
@@ -602,6 +604,9 @@ fun SettingsScreen(
             }
         }
 
+        // ───────── 音源市场 ─────────
+        PluginMarketSection(viewModel = viewModel)
+
         // ───────── lx 音源 ─────────
         LxSourceSection(viewModel = viewModel)
 
@@ -666,6 +671,146 @@ private fun QualityOptions(
         fontSize = 11.sp,
         lineHeight = 16.sp
     )
+}
+
+// ───────── 音源市场（订阅目录在线装插件） ─────────
+
+@Composable
+private fun PluginMarketSection(viewModel: SettingsViewModel) {
+    val scope = rememberCoroutineScope()
+    val scripts by viewModel.lxScripts.collectAsState()
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf<List<MarketItem>?>(null) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var installing by remember { mutableStateOf<String?>(null) }
+
+    fun load(force: Boolean) {
+        if (loading) return
+        loading = true
+        scope.launch {
+            items = try {
+                withContext(Dispatchers.IO) { viewModel.loadMarket(force) }
+            } catch (e: Exception) {
+                msg = "目录加载失败：${e.message ?: "网络异常"}"
+                null
+            }
+            loading = false
+        }
+    }
+
+    SettingsCard(
+        title = "音源市场",
+        expanded = expanded,
+        onToggle = {
+            expanded = !expanded
+            if (expanded && items == null) load(force = false)
+        }
+    ) {
+        Text(
+            "在线安装 MusicFree / 洛雪插件（订阅目录）。装完自动识别格式，搜索与兜底播放立即可用；" +
+                "同名插件再装一次即为更新。",
+            color = Color.White.copy(alpha = 0.5f),
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                "刷新目录",
+                color = Color(0xFF60A5FA),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clickable { load(force = true) }
+                    .padding(vertical = 4.dp)
+            )
+            Spacer(Modifier.weight(1f))
+            if (loading) {
+                Text(
+                    "加载中…",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+        val list = items
+        when {
+            list == null && msg != null && !loading ->
+                Text(msg ?: "", color = Color(0xFFF87171), fontSize = 12.sp, lineHeight = 17.sp)
+            list != null && list.isEmpty() ->
+                Text("目录是空的", color = Color.White.copy(alpha = 0.35f), fontSize = 13.sp)
+            list != null -> list.forEach { item ->
+                val installed = scripts.find { it.name == item.name }
+                val sameVer = installed != null && installed.version.isNotBlank() &&
+                    installed.version.trim().trimStart('v') == item.version.trim().trimStart('v')
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.name, color = Color.White, fontSize = 14.sp)
+                        val sub = buildList {
+                            if (item.version.isNotBlank()) add("v${item.version}")
+                            if (item.description.isNotBlank()) add(item.description)
+                        }.joinToString(" · ")
+                        if (sub.isNotBlank()) {
+                            Text(
+                                sub,
+                                color = Color.White.copy(alpha = 0.4f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    val action = when {
+                        installing == item.name -> "安装中…"
+                        installed == null -> "安装"
+                        !sameVer -> "更新"
+                        else -> null // 已安装且版本一致
+                    }
+                    if (action != null) {
+                        Text(
+                            action,
+                            color = Color(0xFF60A5FA),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable(enabled = installing == null) {
+                                    installing = item.name
+                                    scope.launch {
+                                        val err = withContext(Dispatchers.IO) {
+                                            viewModel.installMarket(item.url, item.name)
+                                        }
+                                        installing = null
+                                        msg = err
+                                            ?: "${item.name} 已${if (installed == null) "安装" else "更新"}"
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    } else {
+                        Text(
+                            "已安装",
+                            color = Color.White.copy(alpha = 0.35f),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        )
+                    }
+                }
+            }
+        }
+        msg?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = Color(0xFF60A5FA), fontSize = 12.sp, lineHeight = 17.sp)
+        }
+    }
 }
 
 // ───────── lx 自定义音源管理 ─────────

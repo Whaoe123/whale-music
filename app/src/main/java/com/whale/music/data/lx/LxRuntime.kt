@@ -55,6 +55,8 @@ class LxRuntime(private val context: Context) {
         val hasLyric: Boolean = false,
         val hasPic: Boolean = false,
         val hasMusicUrl: Boolean = false,
+        /** 插件自报版本（MusicFree 模块字段；lx 由 Kotlin 侧读脚本头） */
+        val version: String = "",
         val qualitys: Map<String, List<String>> = emptyMap()
     )
 
@@ -197,6 +199,7 @@ class LxRuntime(private val context: Context) {
             hasLyric = json.optBoolean("hasLyric"),
             hasPic = json.optBoolean("hasPic"),
             hasMusicUrl = json.optBoolean("hasMusicUrl"),
+            version = json.optString("version"),
             qualitys = qualitys
         )
     }
@@ -644,7 +647,144 @@ class LxRuntime(private val context: Context) {
               window.__lxZlibSync = zlibSync;
 
               // ── require 垫片 ──
+              // ── axios 垫片：大量 MusicFree 插件（含混淆包）require("axios") ──
+              // 只实现插件常用面：get/post/put/delete/head/request/create/defaults，
+              // 走受控桥（SSRF 校验、逐跳重定向都在），响应形状对齐 axios：
+              // {data, status, statusText, headers, config}，非 2xx 带 response 拒绝。
+              function __lxQueryParams(params) {
+                if (!params) return '';
+                var parts = [];
+                function add(k, v) {
+                  if (v === null || v === undefined) return;
+                  if (Array.isArray(v)) { v.forEach(function(x){ add(k + '[]', x); }); return; }
+                  if (typeof v === 'object' && !(v instanceof Date)) {
+                    Object.keys(v).forEach(function(sk){ add(k + '[' + sk + ']', v[sk]); });
+                    return;
+                  }
+                  parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(v));
+                }
+                Object.keys(params).forEach(function(k){ add(k, params[k]); });
+                return parts.length ? '?' + parts.join('&') : '';
+              }
+              function __lxHeaderValue(headers, want) {
+                var w = String(want).toLowerCase();
+                for (var k in headers) { if (k.toLowerCase() === w) return headers[k]; }
+                return null;
+              }
+              function __lxHttp(cfg) {
+                return new Promise(function(resolve, reject) {
+                  try {
+                    cfg = cfg || {};
+                    var url = String(cfg.url || '');
+                    if (cfg.baseURL) {
+                      url = String(cfg.baseURL).replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
+                    }
+                    url += __lxQueryParams(cfg.params);
+                    var headers = {};
+                    (function putH(src) {
+                      if (!src) return;
+                      Object.keys(src).forEach(function(k) {
+                        if (src[k] !== null && src[k] !== undefined) headers[k] = String(src[k]);
+                      });
+                    })(cfg.headers);
+                    var method = String(cfg.method || 'get').toUpperCase();
+                    var body = null;
+                    if (cfg.data != null && method !== 'GET' && method !== 'HEAD') {
+                      if (typeof cfg.data === 'string') body = cfg.data;
+                      else {
+                        body = JSON.stringify(cfg.data);
+                        if (__lxHeaderValue(headers, 'content-type') == null) {
+                          headers['Content-Type'] = 'application/json;charset=utf-8';
+                        }
+                      }
+                    }
+                    var resp;
+                    try {
+                      resp = JSON.parse(WhaleLxBridge.request(JSON.stringify({
+                        url: url,
+                        method: method,
+                        headers: headers,
+                        body: body,
+                        timeout: (typeof cfg.timeout === 'number' && cfg.timeout > 0)
+                          ? Math.min(cfg.timeout, 120000) : 30000
+                      })));
+                    } catch (e) { reject(e); return; }
+                    if (resp.error && !resp.statusCode) {
+                      var connErr = new Error(resp.error);
+                      connErr.isAxiosError = true;
+                      connErr.config = cfg;
+                      reject(connErr);
+                      return;
+                    }
+                    var text = '';
+                    var bytes = null;
+                    try {
+                      var b = atob(resp.body || '');
+                      bytes = new Uint8Array(b.length);
+                      for (var i = 0; i < b.length; i++) bytes[i] = b.charCodeAt(i);
+                      text = new TextDecoder('utf-8').decode(bytes);
+                    } catch (e) { text = ''; }
+                    var data;
+                    if (cfg.responseType === 'arraybuffer' && bytes) {
+                      data = bytes.buffer;
+                    } else if (cfg.responseType === 'text' || cfg.responseType === 'document') {
+                      data = text;
+                    } else {
+                      // axios 默认 transformResponse：字符串尝试 JSON.parse，失败原样返回
+                      try { data = JSON.parse(text); } catch (e) { data = text; }
+                    }
+                    var status = resp.statusCode || 0;
+                    var out = {
+                      data: data,
+                      status: status,
+                      statusText: '',
+                      headers: resp.headers || {},
+                      config: cfg
+                    };
+                    var accepted = typeof cfg.validateStatus === 'function'
+                      ? !!cfg.validateStatus(status)
+                      : (status >= 200 && status < 300);
+                    if (accepted) { resolve(out); return; }
+                    var httpErr = new Error('Request failed with status code ' + status);
+                    httpErr.response = out;
+                    httpErr.config = cfg;
+                    httpErr.isAxiosError = true;
+                    reject(httpErr);
+                  } catch (e) { reject(e); }
+                });
+              }
+              function __lxCreateAxios(baseCfg) {
+                baseCfg = baseCfg || {};
+                function merge(c) {
+                  var m = {};
+                  Object.keys(baseCfg).forEach(function(k) { m[k] = baseCfg[k]; });
+                  if (c) Object.keys(c).forEach(function(k) { m[k] = c[k]; });
+                  if (baseCfg.headers && c && c.headers) {
+                    m.headers = Object.assign({}, baseCfg.headers, c.headers);
+                  }
+                  return m;
+                }
+                var inst = function(cfg) { return __lxHttp(merge(cfg)); };
+                inst.defaults = baseCfg;
+                inst.get = function(u, c) { return __lxHttp(Object.assign(merge(c), { url: u, method: 'get' })); };
+                inst.post = function(u, d, c) { return __lxHttp(Object.assign(merge(c), { url: u, method: 'post', data: d })); };
+                inst.put = function(u, d, c) { return __lxHttp(Object.assign(merge(c), { url: u, method: 'put', data: d })); };
+                inst.delete = function(u, c) { return __lxHttp(Object.assign(merge(c), { url: u, method: 'delete' })); };
+                inst.head = function(u, c) { return __lxHttp(Object.assign(merge(c), { url: u, method: 'head' })); };
+                inst.request = function(c) { return __lxHttp(merge(c)); };
+                inst.create = function(c) { return __lxCreateAxios(merge(c)); };
+                inst.interceptors = {
+                  request: { use: function(){}, eject: function(){} },
+                  response: { use: function(){}, eject: function(){} }
+                };
+                inst.isAxiosError = function(e) { return !!(e && e.isAxiosError); };
+                return inst;
+              }
+              window.__lxAxios = __lxCreateAxios({});
+              window.__lxAxios.default = window.__lxAxios;
+
               window.__lxRequire = function(name){
+                if (name === 'axios') return window.__lxAxios;
                 if (name === 'buffer') return { Buffer: Buffer };
                 if (name === 'crypto') return {
                   createHash: function(alg){
@@ -778,12 +918,18 @@ class LxRuntime(private val context: Context) {
               var handlers = (state.handlers && state.handlers.request) || [];
 
               // ── MusicFree 插件支持：适配成虚拟源 __mf__，复用 lx 全套调用管线 ──
-              // 插件导出 { searchMusic, getMusicUrl, getLyric?, getPic?, ... }，
+              // 插件导出 { search/musicSearch, getMediaSource/getMusicUrl, getLyric?, ... }，
               // 这里做三件事：动作路由、音质词表映射（Whale 的 128k/flac → 插件的 standard/lossless…）、
               // 返回值归一（字符串 → {url}，歌词字符串 → {lyric}）。
+              // 方法名有两套约定：经典 MusicFree 用 searchMusic/getMusicUrl，
+              // 新版兼容实现（含澜音/Baka 系）用 search/getMediaSource —— 两套都认。
               var mf = module.exports || {};
+              var mfSearchName = (typeof mf.searchMusic === 'function') ? 'searchMusic'
+                : ((typeof mf.search === 'function') ? 'search' : null);
+              var mfUrlName = (typeof mf.getMusicUrl === 'function') ? 'getMusicUrl'
+                : ((typeof mf.getMediaSource === 'function') ? 'getMediaSource' : null);
               var isMusicFree = !Object.keys(sources).length && !handlers.length &&
-                (typeof mf.searchMusic === 'function' || typeof mf.getMusicUrl === 'function');
+                (mfSearchName != null || mfUrlName != null);
               var MF_SOURCES = { __mf__: { qualitys: [] } };
               var MF_QUALITY = {
                 '128k':'standard', '192k':'higher', '320k':'exhigh',
@@ -793,17 +939,19 @@ class LxRuntime(private val context: Context) {
               function mfCall(action, args) {
                 args = args || [];
                 if (action === 'musicSearch') {
-                  // 签名 searchMusic(query, page, type)；type 用 all，结果原样交回解析
+                  if (!mfSearchName) return Promise.reject(new Error('音源不支持搜索'));
+                  // 签名 search(query, page, type)；type 用 all，结果原样交回解析
                   return Promise.resolve(
-                    mf.searchMusic(String(args[0] || ''), Number(args[1]) || 1, 'all')
+                    mf[mfSearchName](String(args[0] || ''), Number(args[1]) || 1, 'all')
                   ).then(function(list){
                     if (!Array.isArray(list)) list = (list && Array.isArray(list.data)) ? list.data : [];
                     return list;
                   });
                 }
                 if (action === 'musicUrl') {
+                  if (!mfUrlName) return Promise.reject(new Error('音源不支持取流'));
                   var q = MF_QUALITY[String(args[1] || '')] || 'exhigh';
-                  return Promise.resolve(mf.getMusicUrl(args[0], q)).then(function(r){
+                  return Promise.resolve(mf[mfUrlName](args[0], q)).then(function(r){
                     if (typeof r === 'string') return r ? { url: r } : null;
                     return (r && typeof r.url === 'string') ? r : null;
                   });
@@ -863,8 +1011,8 @@ class LxRuntime(private val context: Context) {
               if (isMusicFree) {
                 // MusicFree 插件必须同时有搜索与取流：搜索结果就是插件认识的 musicItem，
                 // 缺一个都没法在「歌名匹配出来的曲目」和「插件条目」之间搭桥
-                if (typeof mf.searchMusic !== 'function' || typeof mf.getMusicUrl !== 'function') {
-                  return JSON.stringify({ error: 'MusicFree 插件需要同时具备 searchMusic 和 getMusicUrl' });
+                if (mfSearchName == null || mfUrlName == null) {
+                  return JSON.stringify({ error: 'MusicFree 插件需要搜索方法（search/searchMusic）和取流方法（getMediaSource/getMusicUrl）' });
                 }
                 out.sources = MF_SOURCES;
                 out.hasSearch = true;
@@ -872,6 +1020,7 @@ class LxRuntime(private val context: Context) {
                 out.hasLyric = typeof mf.getLyric === 'function';
                 out.hasPic = typeof mf.getPic === 'function' || !!mf.artwork;
                 out.format = 'musicfree';
+                out.version = String(mf.version || '');
                 return JSON.stringify(out);
               }
               if (!Object.keys(out.sources).length && !handlers.length) {

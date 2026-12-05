@@ -41,6 +41,14 @@ class SettingsViewModel @Inject constructor(
     /** 从直链在线导入 lx 脚本；返回 null = 成功 */
     suspend fun importLxFromUrl(url: String): String? = lxManager.importFromUrl(url)
 
+    /** 音源市场：拉订阅目录（30 分钟缓存，force=true 强制刷新） */
+    suspend fun loadMarket(force: Boolean = false): List<com.whale.music.data.lx.MarketItem> =
+        com.whale.music.data.lx.PluginMarket.load(force = force)
+
+    /** 音源市场安装/更新：按目录直链导入，同名插件覆盖更新 */
+    suspend fun installMarket(url: String, name: String): String? =
+        lxManager.importFromUrl(url, nameHint = name)
+
     fun setLxEnabled(id: String, enabled: Boolean) = lxManager.setEnabled(id, enabled)
 
     fun deleteLx(id: String) = lxManager.delete(id)
