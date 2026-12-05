@@ -214,80 +214,102 @@ class LxRuntime(private val context: Context) {
         fun request(optsJson: String): String {
             return try {
                 val o = JSONObject(optsJson)
-                val url = o.optString("url")
-                if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                    return errResp("只支持 http(s) 地址")
-                }
-                val method = o.optString("method", "GET").uppercase()
+                var url = o.optString("url")
+                // SSRF 防护：只放行 http(s) 公网地址（首跳与每一跳重定向都过）
+                com.whale.music.util.NetworkSafety.checkUrl(url)?.let { return errResp(it) }
+                var method = o.optString("method", "GET").uppercase()
                 val timeout = o.optInt("timeout", 0).takeIf { it in 1..120_000 } ?: 20_000
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = timeout
-                    readTimeout = timeout
-                    instanceFollowRedirects = true
-                    setRequestProperty(
-                        "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 " +
-                            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-                    )
-                    val headers = o.optJSONObject("headers")
-                    headers?.keys()?.forEach { k ->
-                        headers.optString(k)?.let { setRequestProperty(k, it) }
+                val headers = HashMap<String, String>()
+                o.optJSONObject("headers")?.let { hs ->
+                    hs.keys().forEach { k -> headers[k] = hs.optString(k) }
+                }
+                val body = o.opt("body")
+                val form = o.optJSONObject("form")
+                var write: ByteArray? = when {
+                    body != null && body != JSONObject.NULL && body !is JSONObject &&
+                        body.toString().isNotEmpty() ->
+                        body.toString().toByteArray(Charsets.UTF_8)
+                    body is JSONObject -> body.toString().toByteArray(Charsets.UTF_8)
+                    form != null -> {
+                        headers["Content-Type"] =
+                            "application/x-www-form-urlencoded; charset=utf-8"
+                        form.keys().asSequence().joinToString("&") { k ->
+                            "$k=" + URLEncoder.encode(form.optString(k), "UTF-8")
+                        }.toByteArray(Charsets.UTF_8)
                     }
-                    val body = o.opt("body")
-                    val form = o.optJSONObject("form")
-                    val write: ByteArray? = when {
-                        body != null && body != JSONObject.NULL && body !is JSONObject &&
-                            body.toString().isNotEmpty() ->
-                            body.toString().toByteArray(Charsets.UTF_8)
-                        body is JSONObject -> body.toString().toByteArray(Charsets.UTF_8)
-                        form != null -> {
-                            setRequestProperty(
-                                "Content-Type",
-                                "application/x-www-form-urlencoded; charset=utf-8"
-                            )
-                            form.keys().asSequence().joinToString("&") { k ->
-                                "$k=" + URLEncoder.encode(form.optString(k), "UTF-8")
-                            }.toByteArray(Charsets.UTF_8)
-                        }
-                        else -> null
-                    }
-                    if (write != null) {
-                        if (method == "GET" || method == "HEAD") {
+                    else -> null
+                }
+
+                var code = 0
+                var respHeaders = JSONObject()
+                var raw = ByteArray(0)
+                // 手动跟随重定向：自动跟随会悄悄跳进内网，这里每一跳重新做地址校验
+                for (hop in 0..MAX_REDIRECT_HOPS) {
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = timeout
+                        readTimeout = timeout
+                        instanceFollowRedirects = false
+                        setRequestProperty(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 " +
+                                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                        )
+                        headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                        val w = write
+                        if (w != null) {
+                            doOutput = true
                             // 有 body 却是 GET：按 POST 语义发（脚本常见写法）
-                            doOutput = true
-                            requestMethod = "POST"
+                            requestMethod = if (method == "GET" || method == "HEAD") "POST" else method
+                            outputStream.use { s -> s.write(w) }
                         } else {
-                            doOutput = true
                             requestMethod = method
                         }
-                        outputStream.use { s -> s.write(write) }
-                    } else {
-                        requestMethod = method
                     }
-                }
-                val code = conn.responseCode
-                val respHeaders = JSONObject()
-                conn.headerFields?.forEach { (k, vs) ->
-                    if (k != null) respHeaders.put(k, vs.joinToString(", "))
-                }
-                val raw = runCatching {
-                    val stream = try {
-                        conn.inputStream
-                    } catch (e: Exception) {
-                        conn.errorStream
-                    }
-                    stream?.use { s ->
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
-                        while (true) {
-                            val n = s.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
+                    code = conn.responseCode
+                    val location = if (code in REDIRECT_CODES) conn.getHeaderField("Location") else null
+                    if (location == null) {
+                        respHeaders = JSONObject()
+                        conn.headerFields?.forEach { (k, vs) ->
+                            if (k != null) respHeaders.put(k, vs.joinToString(", "))
                         }
-                        out.toByteArray()
+                        raw = runCatching {
+                            val stream = try {
+                                conn.inputStream
+                            } catch (e: Exception) {
+                                conn.errorStream
+                            }
+                            stream?.use { s ->
+                                val out = ByteArrayOutputStream()
+                                val buf = ByteArray(8192)
+                                while (true) {
+                                    val n = s.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                }
+                                out.toByteArray()
+                            }
+                        }.getOrNull() ?: ByteArray(0)
+                        conn.disconnect()
+                        break
                     }
-                }.getOrNull() ?: ByteArray(0)
-                conn.disconnect()
+                    conn.disconnect()
+                    if (hop == MAX_REDIRECT_HOPS) return errResp("重定向次数过多")
+                    val next = URL(URL(url), location).toString()
+                    com.whale.music.util.NetworkSafety.checkUrl(next)?.let {
+                        return errResp("重定向目标被拦截：$it")
+                    }
+                    // 跨域重定向丢弃敏感头，防止把凭据带去别的域
+                    if (!URL(next).host.equals(URL(url).host, ignoreCase = true)) {
+                        headers.keys.filter {
+                            it.equals("Authorization", true) || it.equals("Cookie", true)
+                        }.forEach { headers.remove(it) }
+                    }
+                    if (code == 301 || code == 302 || code == 303) {
+                        method = "GET"
+                        write = null
+                    }
+                    url = next
+                }
                 val gzip = respHeaders.optString("Content-Encoding").contains("gzip", true)
                 val bytes = if (gzip) gunzip(raw) else raw
                 JSONObject().apply {
@@ -437,6 +459,12 @@ class LxRuntime(private val context: Context) {
 
     companion object {
         private val ALLOWED_ACTIONS = setOf("musicSearch", "musicUrl", "lyric", "pic", "album", "artist", "list")
+
+        /** 需要手动跟随并逐跳校验的重定向码 */
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+
+        /** 重定向上限（与主流浏览器/常用客户端一致） */
+        private const val MAX_REDIRECT_HOPS = 5
 
         /**
          * 前奏：Buffer / lx / require / process 等宿主设施。
