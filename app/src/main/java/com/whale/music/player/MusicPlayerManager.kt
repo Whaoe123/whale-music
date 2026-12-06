@@ -80,6 +80,11 @@ class MusicPlayerManager @Inject constructor(
     fun setLyricLines(lines: List<com.whale.music.data.remote.LyricLine>) {
         lyricLines = lines
         lastPushedLyric = null
+        com.whale.music.util.PlayerDebugLog.log(
+            "Lyric",
+            "setLyricLines n=${lines.size}" +
+                (lines.firstOrNull()?.let { " first=${it.timeMs}ms ${it.text.take(16)}" } ?: "")
+        )
         // 立刻按当前位置推一次（没歌词时会把上一首的残留清掉）
         controller?.let { syncProgress(it) }
     }
@@ -520,13 +525,28 @@ class MusicPlayerManager @Inject constructor(
         // 本来就没歌词也不用推（免得每次开播都白白 replace 一次）
         if (text.isEmpty() && base.subtitle == null) {
             lastPushedLyric = ""
+            com.whale.music.util.PlayerDebugLog.log(
+                "Notify", "skip no-lyric lines=${lyricLines.size} pos=$positionMs"
+            )
             return
         }
         if (base.subtitle?.toString() == text) {
             lastPushedLyric = text
             return
         }
-        val song = playlist.getOrNull(player.currentMediaItemIndex) ?: return
+        val song = playlist.getOrNull(player.currentMediaItemIndex)
+        if (song == null) {
+            // playlist 没对上 = 歌词永远推不进去，这是重点嫌疑，必须留痕
+            com.whale.music.util.PlayerDebugLog.log(
+                "Notify",
+                "ABORT playlist-miss idx=${player.currentMediaItemIndex} " +
+                    "size=${playlist.size} lines=${lyricLines.size}"
+            )
+            return
+        }
+        com.whale.music.util.PlayerDebugLog.log(
+            "Notify", "push #${player.currentMediaItemIndex} pos=$positionMs \"${text.take(24)}\""
+        )
         player.replaceMediaItem(
             player.currentMediaItemIndex,
             item.buildUpon()
@@ -538,6 +558,7 @@ class MusicPlayerManager @Inject constructor(
 
     private fun startProgressLoop() {
         if (progressJob?.isActive == true) return
+        com.whale.music.util.PlayerDebugLog.log("Progress", "loop start")
         progressJob = scope.launch {
             while (true) {
                 controller?.let(::syncProgress)
@@ -547,6 +568,9 @@ class MusicPlayerManager @Inject constructor(
     }
 
     private fun stopProgressLoop() {
+        if (progressJob?.isActive == true) {
+            com.whale.music.util.PlayerDebugLog.log("Progress", "loop stop")
+        }
         progressJob?.cancel()
         progressJob = null
     }

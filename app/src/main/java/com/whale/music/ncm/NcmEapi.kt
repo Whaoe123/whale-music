@@ -100,26 +100,12 @@ object NcmEapi {
     private val CLIENTS = listOf(PC, ANDROID)
 
     /**
-     * 「自动」档的推导：会员无损、免费 320k。
-     * 用户在设置里选了具体档位时不会走到这里（NcmSession.qualityLevel() 优先）。
+     * 「自动」档的起点：**尽量选高，由上及下** —— 会员从 Hi-Res 起
+     * （[chain] 会逐级降：Hi-Res → 无损 → 320k），免费号从 320k 起。
+     * 用户手动选了具体档位时不会走到这里（NcmSession.qualityLevel() 优先）。
      */
     fun autoLevel(isVip: Boolean): NcmLevel =
-        if (isVip) NcmLevel.LOSSLESS else NcmLevel.EXHIGH
-
-    /**
-     * 地址 → 该地址**实际下发**的档位。
-     *
-     * 播放页的 Hi-Res 小金标靠它判定在线歌：请求的是 lossless，
-     * 服务端可能只给 320k，显示必须以实际返回为准（不自欺）。
-     * 只在内存里，随进程存活。
-     */
-    private val urlLevels = ConcurrentHashMap<String, NcmLevel>()
-
-    /** 取这个播放地址实际拿到的档位；没记录过返回 null。大小写/协议差异（http↔https）做一次归一 */
-    fun levelOfUrl(url: String): NcmLevel? =
-        urlLevels[url]
-            ?: urlLevels[url.replaceFirst("https://", "http://")]
-            ?: urlLevels[url.replaceFirst("http://", "https://")]
+        if (isVip) NcmLevel.HIRES else NcmLevel.EXHIGH
 
     private class Cached(val stream: NcmStream, val expireAtMs: Long)
 
@@ -167,7 +153,6 @@ object NcmEapi {
                     if (!s.trial) {
                         out[id] = s.url
                         putCache(id, s)
-                        urlLevels[s.url] = s.level
                     } else {
                         Log.i(TAG, "试听片段 id=$id req=${lv.apiValue} got=${s.level.apiValue} 跳过")
                     }

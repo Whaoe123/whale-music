@@ -56,7 +56,7 @@ class NcmSession @Inject constructor(
     // ───────── 音质选择 ─────────
 
     /**
-     * 用户选的音质档位；null = 自动（会员无损 / 免费 320k）。
+     * 用户选的音质档位；null = 自动（尽量选高，由上及下逐级降档）。
      * 存的是 [NcmLevel.ordinal]，-1 表示自动。
      */
     fun qualityLevel(): NcmLevel? {

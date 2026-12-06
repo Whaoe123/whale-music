@@ -34,9 +34,14 @@ class StableMediaNotificationProvider(
          * metadata.subtitle，元数据变化会触发通知重建）；没有歌词时回落歌手名（原行为）。
          * 下拉通知 / 部分厂商锁屏的副标题位置都能看到。
          */
-        override fun getNotificationContentText(metadata: MediaMetadata): CharSequence? =
-            metadata.subtitle?.takeIf { it.isNotBlank() }
+        override fun getNotificationContentText(metadata: MediaMetadata): CharSequence? {
+            val text = metadata.subtitle?.takeIf { it.isNotBlank() }
                 ?: super.getNotificationContentText(metadata)
+            com.whale.music.util.PlayerDebugLog.log(
+                "Notify", "contentText <- \"${text?.take(28) ?: "null"}\""
+            )
+            return text
+        }
 
         override fun getMediaButtons(
             session: MediaSession,
@@ -84,12 +89,19 @@ class StableMediaNotificationProvider(
         customLayout: ImmutableList<CommandButton>,
         actionFactory: MediaNotification.ActionFactory,
         onNotificationChangedCallback: MediaNotification.Provider.Callback
-    ): MediaNotification = delegate.createNotification(
-        mediaSession,
-        customLayout,
-        actionFactory,
-        onNotificationChangedCallback
-    )
+    ): MediaNotification {
+        com.whale.music.util.PlayerDebugLog.log(
+            "Notify",
+            "createNotification idx=${mediaSession.player.currentMediaItemIndex} " +
+                "state=${mediaSession.player.playbackState}"
+        )
+        return delegate.createNotification(
+            mediaSession,
+            customLayout,
+            actionFactory,
+            onNotificationChangedCallback
+        )
+    }
 
     override fun getNotificationChannelInfo(): MediaNotification.Provider.NotificationChannelInfo =
         delegate.notificationChannelInfo

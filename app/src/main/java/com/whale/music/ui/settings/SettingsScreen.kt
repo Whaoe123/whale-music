@@ -31,7 +31,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -66,7 +65,6 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.whale.music.R
 import com.whale.music.data.lx.MarketItem
-import com.whale.music.ncm.NcmLevel
 import com.whale.music.ui.player.PlayerViewModel
 import com.whale.music.update.UpdateViewModel
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +73,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * 设置页（第四页）—— 现在散落在播放页弹窗 / 汽水页里的设置都收拢到这：
- * 音质选择、启动自动播放、检测更新、清理缓存。
+ * 启动自动播放、检测更新、清理缓存、调试日志导出。
  * lx 音源管理在这一节加入（见 LxSourceSection）。
  */
 @Composable
@@ -88,11 +86,7 @@ fun SettingsScreen(
     val updateVm: UpdateViewModel = hiltViewModel()
     val updateState by updateVm.state.collectAsState()
 
-    var quality by remember { mutableStateOf(playerVm.qualityLevel()) }
     var autoplay by remember { mutableStateOf(viewModel.autoplayEnabled()) }
-    // Hi·Res 金标（DisplayPrefs StateFlow，改完播放页立刻生效）
-    val hiresEnabled by viewModel.hiresEnabled.collectAsState()
-    val hiresScale by viewModel.hiresScale.collectAsState()
     // 底部导航栏 / 播放页开关（默认开启）
     val navBarEnabled by viewModel.navBarEnabled.collectAsState()
     val playerPageEnabled by viewModel.playerPageEnabled.collectAsState()
@@ -103,7 +97,6 @@ fun SettingsScreen(
     // 分区折叠：默认全部收起，点标题展开（页面更整洁）
     var secPlay by rememberSaveable { mutableStateOf(false) }
     var secUi by rememberSaveable { mutableStateOf(false) }
-    var secBadge by rememberSaveable { mutableStateOf(false) }
     var secGlass by rememberSaveable { mutableStateOf(false) }
     var secUpdate by rememberSaveable { mutableStateOf(false) }
     var secCache by rememberSaveable { mutableStateOf(false) }
@@ -111,7 +104,10 @@ fun SettingsScreen(
     // 播放音源多选（默认四个全开，顺序固定：网易云 → B站 → 酷我 → lx）
     var secSource by rememberSaveable { mutableStateOf(false) }
     var secLyric by rememberSaveable { mutableStateOf(false) }
+    var secDebug by rememberSaveable { mutableStateOf(false) }
     val sourceEnabled by viewModel.sourceEnabled.collectAsState()
+    // 调试日志（播放/歌词/通知链路；导出发回用于定位问题）
+    var logCount by remember { mutableStateOf(com.whale.music.util.PlayerDebugLog.count()) }
     // 液态玻璃（GlassPrefs：折射 / 厚度 / 色散 / 模糊 / 高光，全局玻璃控件实时生效）
     val glassRefraction by com.whale.music.util.GlassPrefs.refraction.collectAsState()
     val glassThickness by com.whale.music.util.GlassPrefs.thickness.collectAsState()
@@ -174,17 +170,6 @@ fun SettingsScreen(
             expanded = secPlay,
             onToggle = { secPlay = !secPlay }
         ) {
-            // 音质档位（搬自播放页「更多 → 音质」弹窗）
-            QualityOptions(
-                selected = quality,
-                onSelect = { lv ->
-                    quality = lv
-                    playerVm.setQualityLevel(lv)
-                }
-            )
-            Spacer(Modifier.height(10.dp))
-            SettingsDivider()
-            Spacer(Modifier.height(6.dp))
             // 启动自动播放（搬自汽水页开关）
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -316,61 +301,6 @@ fun SettingsScreen(
                 fontSize = 11.sp,
                 lineHeight = 16.sp
             )
-        }
-
-        // ───────── 封面金标（Hi·Res 徽章开关 + 大小） ─────────
-        SettingsCard(
-            title = "封面金标",
-            expanded = secBadge,
-            onToggle = { secBadge = !secBadge }
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Hi·Res 金标", color = Color.White, fontSize = 15.sp)
-                    Text(
-                        "高音质歌曲在播放页封面下方点亮金色徽章",
-                        color = Color.White.copy(alpha = 0.45f),
-                        fontSize = 11.sp
-                    )
-                }
-                Switch(
-                    checked = hiresEnabled,
-                    onCheckedChange = { viewModel.setHiresEnabled(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = Color(0xFF60A5FA),
-                        uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
-                        uncheckedThumbColor = Color.White.copy(alpha = 0.7f)
-                    )
-                )
-            }
-            if (hiresEnabled) {
-                Spacer(Modifier.height(10.dp))
-                SettingsDivider()
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "大小",
-                        color = Color.White.copy(alpha = 0.75f),
-                        fontSize = 13.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        "${"%.2f".format(hiresScale)}×",
-                        color = Color(0xFF60A5FA),
-                        fontSize = 13.sp
-                    )
-                }
-                Slider(
-                    value = hiresScale,
-                    onValueChange = { viewModel.setHiresScale(it) },
-                    valueRange = 0.7f..1.4f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFF60A5FA),
-                        activeTrackColor = Color(0xFF60A5FA),
-                        inactiveTrackColor = Color.White.copy(alpha = 0.15f)
-                    )
-                )
-            }
         }
 
         // ───────── 界面（播放页 / 底部导航栏开关） ─────────
@@ -610,6 +540,67 @@ fun SettingsScreen(
         // ───────── lx 音源 ─────────
         LxSourceSection(viewModel = viewModel)
 
+        // ───────── 调试日志（播放 / 歌词 / 通知链路） ─────────
+        SettingsCard(
+            title = "调试日志",
+            expanded = secDebug,
+            onToggle = { secDebug = !secDebug }
+        ) {
+            Text(
+                "播放、歌词、通知的运行日志。功能异常时点「导出」，" +
+                    "把下载目录里生成的文件发给我即可定位问题。",
+                color = Color.White.copy(alpha = 0.5f),
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            SettingsDivider()
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "已记录 $logCount 条",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                val logScope = rememberCoroutineScope()
+                Text(
+                    "导出",
+                    color = Color(0xFF60A5FA),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clickable {
+                            logScope.launch {
+                                val name = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    com.whale.music.util.PlayerDebugLog.exportToDownloads(context)
+                                }
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (name != null) "已导出：Download/$name"
+                                    else "导出失败，稍后再试",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                logCount = com.whale.music.util.PlayerDebugLog.count()
+                            }
+                        }
+                )
+                Spacer(Modifier.width(24.dp))
+                Text(
+                    "清空",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 14.sp,
+                    modifier = Modifier.clickable {
+                        com.whale.music.util.PlayerDebugLog.clear()
+                        logCount = 0
+                        android.widget.Toast
+                            .makeText(context, "日志已清空", android.widget.Toast.LENGTH_SHORT)
+                            .show()
+                    }
+                )
+            }
+        }
+
         // ───────── 关于 ─────────
         SettingsCard(
             title = "关于",
@@ -635,42 +626,6 @@ fun SettingsScreen(
         Spacer(Modifier.height(8.dp))
         }
     }
-}
-
-// ───────── 音质档位（搬自播放页弹窗） ─────────
-
-@Composable
-private fun QualityOptions(
-    selected: NcmLevel?,
-    onSelect: (NcmLevel?) -> Unit
-) {
-    val options = listOf<Pair<NcmLevel?, String>>(
-        null to "自动（会员无损 / 免费 320k）",
-        NcmLevel.STANDARD to "标准 128k",
-        NcmLevel.HIGHER to "较高 192k",
-        NcmLevel.EXHIGH to "极高 320k",
-        NcmLevel.LOSSLESS to "无损 FLAC",
-        NcmLevel.HIRES to "Hi-Res"
-    )
-    Text("音质", color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp)
-    options.forEach { (lv, label) ->
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onSelect(lv) }
-        ) {
-            RadioButton(selected = selected == lv, onClick = null)
-            Spacer(Modifier.width(4.dp))
-            Text(label, color = Color.White, fontSize = 14.sp)
-        }
-    }
-    Text(
-        "选完立即生效：下一首按新档位重新取地址，已下载的文件不变。无损 / Hi-Res 需要网易云会员。",
-        color = Color.White.copy(alpha = 0.4f),
-        fontSize = 11.sp,
-        lineHeight = 16.sp
-    )
 }
 
 // ───────── 音源市场（订阅目录在线装插件） ─────────

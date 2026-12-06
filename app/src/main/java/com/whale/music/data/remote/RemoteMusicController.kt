@@ -133,7 +133,7 @@ class RemoteMusicController @Inject constructor(
         return when (song.source) {
             // 自己的脚本取不到流 → 降级逐脚本试（第一个真正出声的算数）
             "lx" -> lxManager.playUrl(song, lxQuality())
-                ?: lxManager.playViaScripts(track, lxQuality())
+                ?: lxManager.playViaScripts(track, lxQualityOrNull())
             "bili" -> BiliSource.playUrl(song.rid)
             "kw" -> KwSource.playUrl(song.rid)
                 // 这条 rid 失效了 → 按「歌名 + 歌手」在酷我重新核对一条活的
@@ -147,7 +147,7 @@ class RemoteMusicController @Inject constructor(
         "ncm" -> matchNcm(track)?.let { ncmUrlOf(it) }
         "bili" -> matchBili(track)?.let { BiliSource.playUrl(it.rid) }
         "kw" -> matchKw(track)?.rid?.let { KwSource.playUrl(it) }
-        "lx" -> lxManager.playViaScripts(track, lxQuality())
+        "lx" -> lxManager.playViaScripts(track, lxQualityOrNull())
         else -> null
     }
 
@@ -186,7 +186,7 @@ class RemoteMusicController @Inject constructor(
         return null
     }
 
-    /** lx 脚本的音质档位（对齐网易音质选择；自动 = 320k） */
+    /** lx 脚本的音质档位（手动选档用；对齐网易音质选择） */
     private fun lxQuality(): String = when (session.qualityLevel()) {
         com.whale.music.ncm.NcmLevel.STANDARD -> "128k"
         com.whale.music.ncm.NcmLevel.HIGHER -> "192k"
@@ -195,6 +195,14 @@ class RemoteMusicController @Inject constructor(
         com.whale.music.ncm.NcmLevel.HIRES -> "hires"
         null -> "320k"
     }
+
+    /**
+     * 取流用的质量：手动选档 = 单值；自动 = null，
+     * 由 [com.whale.music.data.lx.LxSourceManager.playViaScripts] **由上及下**
+     * （hires → flac → 320k → 192k → 128k）逐级试，拿不到才降档。
+     */
+    private fun lxQualityOrNull(): String? =
+        if (session.qualityLevel() == null) null else lxQuality()
 
     /** 把在线歌单里的一首歌转成检索用的曲目形态（匹配缓存 key 用 songId） */
     private fun toMatchTrack(song: RemoteSong) = QsTrack(

@@ -505,8 +505,8 @@ object NcmApi {
         if (ids.isEmpty()) return emptyMap()
         val result = mutableMapOf<Long, String>()
 
-        // ① EAPI 通道：档位取用户在设置里选的；选「自动」才按会员身份推
-        //    （会员无损 / 免费 320k），逐档降级 + PC/Android 双客户端
+        // ① EAPI 通道：档位取用户选的；选「自动」才按会员身份推起点
+        //    （会员 Hi-Res 起、免费 320k 起），**由上及下逐档降** + PC/Android 双客户端
         val level = session.qualityLevel() ?: NcmEapi.autoLevel(session.isVip())
         try {
             val eapi = NcmEapi.playUrls(session, ids, level, durations)

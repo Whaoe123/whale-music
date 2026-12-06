@@ -68,16 +68,6 @@ class SettingsViewModel @Inject constructor(
             if (ok) controller.clearResolvedUrls()
         }
 
-    // ───────── Hi·Res 金标（DisplayPrefs：StateFlow，播放页实时生效） ─────────
-
-    val hiresEnabled = com.whale.music.util.DisplayPrefs.hiresEnabled
-    val hiresScale = com.whale.music.util.DisplayPrefs.hiresScale
-
-    fun setHiresEnabled(enabled: Boolean) =
-        com.whale.music.util.DisplayPrefs.setHiresEnabled(enabled)
-
-    fun setHiresScale(scale: Float) = com.whale.music.util.DisplayPrefs.setHiresScale(scale)
-
     // ───────── 底部导航栏开关（DisplayPrefs：StateFlow，MainActivity 实时生效） ─────────
 
     val navBarEnabled = com.whale.music.util.DisplayPrefs.navBarEnabled

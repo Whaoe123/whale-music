@@ -548,15 +548,26 @@ class LxSourceManager @Inject constructor(
      * 为什么不能只用 matchLx：第一个脚本可能「搜得到但取不到流」
      * （比如 QQ 聚合源对这首歌没版权），只试它一个就报"拿不到链接"，
      * 后面明明能播的脚本（酷我/汽水插件）永远轮不到 —— 歌单点播就卡死在第一个。
+     *
+     * @param quality 手动选档 = 单值；null = 自动，**由上及下**
+     *   （hires → flac → 320k → 192k → 128k）逐级试，该脚本拿不到才降一档
      */
-    suspend fun playViaScripts(track: QsTrack, quality: String): String? = withContext(Dispatchers.IO) {
-        for (script in _scripts.value.filter { it.enabled }) {
-            val hit = pickForScript(script, track) ?: continue
-            val url = runCatching { playUrl(hit, quality) }.getOrNull()
-            if (!url.isNullOrBlank()) return@withContext url
+    suspend fun playViaScripts(track: QsTrack, quality: String?): String? =
+        withContext(Dispatchers.IO) {
+            val qualities = if (quality == null) {
+                listOf("hires", "flac", "320k", "192k", "128k")
+            } else {
+                listOf(quality)
+            }
+            for (script in _scripts.value.filter { it.enabled }) {
+                val hit = pickForScript(script, track) ?: continue
+                for (q in qualities) {
+                    val url = runCatching { playUrl(hit, q) }.getOrNull()
+                    if (!url.isNullOrBlank()) return@withContext url
+                }
+            }
+            null
         }
-        null
-    }
 
     /**
      * 单脚本内「搜索 + 核对」。结果按 `trackId|scriptId` 记缓存：

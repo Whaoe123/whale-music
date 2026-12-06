@@ -139,9 +139,7 @@ import com.whale.music.player.PlayMode
 import com.whale.music.ui.theme.ProgressActive
 import com.whale.music.ui.theme.ProgressInactive
 import com.whale.music.ui.theme.TextPrimary
-import com.whale.music.ui.components.HiResBadge
 import com.whale.music.ui.components.PressableIconButton
-import com.whale.music.ui.components.rememberHiResVisible
 import com.whale.music.util.InteractiveHighlight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -159,7 +157,7 @@ fun PlayerScreen(
     modifier: Modifier = Modifier,
     /** 底部播放控件距屏幕底部的距离；全屏覆盖模式传小值 */
     controlsBottomPadding: Dp = 128.dp,
-    /** 右上角齿轮 → 跳到设置页（音质 / 更新 / 自动播放都在那） */
+    /** 右上角齿轮 → 跳到设置页（更新 / 自动播放 / 调试日志都在那） */
     onOpenSettings: () -> Unit = {},
     viewModel: PlayerViewModel = hiltViewModel()
 ) {
@@ -212,14 +210,22 @@ fun PlayerScreen(
         viewModel.setLyricLines(emptyList())
         val song = currentSong
         if (song != null) {
+            val t0 = android.os.SystemClock.elapsedRealtime()
             lyrics = com.whale.music.data.remote.LyricSource.load(
                 title = song.title,
                 artist = song.artist,
                 audioUri = song.uri,
                 extra = { viewModel.fallbackLyric(song) }
             )
+            com.whale.music.util.PlayerDebugLog.log(
+                "Lyric",
+                "load n=${lyrics.size} ms=${android.os.SystemClock.elapsedRealtime() - t0} " +
+                    "\"${song.title.take(20)}\""
+            )
             // 推给播放器：通知第二行 / 锁屏副标题显示当前歌词行
             viewModel.setLyricLines(lyrics)
+        } else {
+            com.whale.music.util.PlayerDebugLog.log("Lyric", "load skipped: no current song")
         }
     }
 
@@ -625,11 +631,7 @@ fun PlayerScreen(
                 }
             }
 
-            // Hi-Res 金标开关（设置页调）
-            val hiresBadgeOn by DisplayPrefs.hiresEnabled.collectAsState()
-            val hiresBadgeScale by DisplayPrefs.hiresScale.collectAsState()
-
-            // 竖屏：金标 + 歌曲信息 + 进度条（横屏已收进各页底部簇）
+            // 竖屏：歌曲信息 + 进度条（横屏已收进各页底部簇）
             if (!landscape) {
                 AnimatedVisibility(
                     visible = chromeShown,
@@ -639,20 +641,6 @@ fun PlayerScreen(
                 // 注意：AnimatedVisibility 是「单子项」容器，多个子项会叠在一起画
                 // （症状：进度条压到歌名上）—— 所以这里必须显式套一层 Column
                 Column(Modifier.fillMaxWidth()) {
-                if (hiresBadgeOn && rememberHiResVisible(currentSong)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        HiResBadge(
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = hiresBadgeScale
-                                scaleY = hiresBadgeScale
-                            }
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
 
                 // 歌曲信息块：歌词页渐隐收起（高度平滑收回，歌词无缝长高），其余页展示
                 AnimatedVisibility(

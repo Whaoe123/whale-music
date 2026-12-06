@@ -155,6 +155,14 @@ fun StageLyrics(
             lines.indexOfLast { it.timeMs <= pos + 200 }.coerceAtLeast(0)
         }
 
+        // 当前句换行留痕（歌词页渲染链路证据：换行 + 样式，逐字走该句的 mainText 分支）
+        LaunchedEffect(current, style) {
+            val t = lines.getOrNull(current)?.text ?: return@LaunchedEffect
+            com.whale.music.util.PlayerDebugLog.log(
+                "LyricUI", "current#$current style=$style \"${t.take(24)}\""
+            )
+        }
+
         // 舞台中心（小数行号）：自动跟随走播放进度，拖动走手指，同一个值不打架
         val stage = remember { mutableFloatStateOf(current.coerceAtLeast(0).toFloat()) }
         val maxStage = remember(lines) { lines.lastIndex.toFloat() }

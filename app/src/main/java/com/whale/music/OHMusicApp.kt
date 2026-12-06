@@ -20,7 +20,7 @@ class OHMusicApp : Application() {
         // 歌词磁盘哨兵缓存（防重复打网易接口）+ 找同目录 .lrc 用的 resolver
         LyricSource.attachCacheDir(cacheDir)
         LyricSource.attachContext(this)
-        // 展示偏好（Hi·Res 金标开关 / 大小）
+        // 展示偏好（底部导航 / 播放页 / 背景渲染）
         DisplayPrefs.init(this)
         com.whale.music.ui.player.StageTuning.init(this)
         // 液态玻璃全局配方（折射 / 厚度 / 色散 / 模糊 / 高光）

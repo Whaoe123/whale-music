@@ -46,7 +46,7 @@ class PlayerViewModel @Inject constructor(
 
     // ───────── 音质选择（播放页「更多」→ 音质） ─────────
 
-    /** 当前选择；null = 自动（会员无损 / 免费 320k） */
+    /** 当前选择；null = 自动（尽量选高，由上及下逐级降档） */
     fun qualityLevel(): NcmLevel? = ncmSession.qualityLevel()
 
     private val _qualityLevel = kotlinx.coroutines.flow.MutableStateFlow(ncmSession.qualityLevel())
