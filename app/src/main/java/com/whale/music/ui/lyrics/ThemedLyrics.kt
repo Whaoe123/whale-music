@@ -248,12 +248,12 @@ fun StageLyrics(
             // 沉浸：歌词左右贴边（各留约 7dp 防裁切）；经典布局维持原边距
             val left = when (style) {
                 LyricStyle.VINYL -> w * 0.35f
-                LyricStyle.POSTER_WAVE -> with(localDensity) { 24.dp.toPx() }
-                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
+                LyricStyle.POSTER_WAVE -> with(localDensity) { 2.dp.toPx() }
+                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.012f
                 else -> if (immersive) 6f * unit else w * 0.04f
             }
             val rightPad = when (style) {
-                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
+                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.012f
                 LyricStyle.CLASSIC, LyricStyle.VINYL -> if (immersive) 6f * unit else 16f * unit
                 else -> 16f * unit
             }
@@ -337,7 +337,10 @@ fun StageLyrics(
                 LyricStyle.MIRROR_LAKE -> MirrorLakeStageDecoration(accent, motion, unit)
                 LyricStyle.CRYSTAL_VINYL -> CrystalVinylStageDecoration(
                     accent, motion, unit,
-                    if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                    // 进度量化到 1% 档：档内参数相等 → 装饰 skip，不跟文字层每帧重绘
+                    if (durationMs > 0) {
+                        ((positionMs * 100 / durationMs).toInt() / 100f).coerceIn(0f, 1f)
+                    } else 0f
                 )
                 else -> Unit
             }
@@ -509,18 +512,24 @@ fun StageLyrics(
                                 )
                             }
                             // 当前句逐字点亮（按字数估算节奏，与 Ceru 同款）；
-                            // 没有逐字时间轴也照样逐字，唱完整行立即全亮
+                            // 没有逐字时间轴也照样逐字，唱完整行立即全亮。
+                            // 逐字进度量化到 80ms 一档 + remember 缓存：档内复用同一
+                            // 富文本实例，不再每帧重建 AnnotatedString（逐字卡顿主因）
                             val mainText: AnnotatedString = if (isCurrent && line.text.isNotEmpty()) {
-                                litAnnotatedText(
-                                    text = line.text,
-                                    lineStartMs = line.timeMs,
-                                    lineEndMs = nextTimes[index] ?: durationMs,
-                                    positionMs = smoothPos.value + offsetMs,
-                                    bright = color,
-                                    dim = color.copy(alpha = color.alpha * 0.35f)
-                                )
+                                val pos = smoothPos.value + offsetMs
+                                val qKey = (pos - line.timeMs).coerceAtLeast(0L) / 80L
+                                remember(line.text, qKey) {
+                                    litAnnotatedText(
+                                        text = line.text,
+                                        lineStartMs = line.timeMs,
+                                        lineEndMs = nextTimes[index] ?: durationMs,
+                                        positionMs = pos,
+                                        bright = color,
+                                        dim = color.copy(alpha = color.alpha * 0.35f)
+                                    )
+                                }
                             } else {
-                                AnnotatedString(line.text)
+                                remember(line.text) { AnnotatedString(line.text) }
                             }
                             if (style == LyricStyle.VINYL) {
                                 Row(
@@ -626,17 +635,26 @@ private fun LineProgressBeam(
     }
 }
 
-/** 装饰动效相位：播放推进、暂停定格（只被 Canvas 读取）。 */
+/**
+ * 装饰动效相位：播放推进、暂停定格。
+ * **30fps 限频写入 + FloatState**：装饰 Canvas 只在自己的相位失效时重绘，
+ * 不再靠文字层每帧全量重组捎带重绘（动画卡顿主因之一）。
+ */
 @Composable
-private fun rememberStageMotion(isPlaying: Boolean): FloatArray {
-    val time = remember { floatArrayOf(0f) }
+private fun rememberStageMotion(isPlaying: Boolean): androidx.compose.runtime.FloatState {
+    val time = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(isPlaying) {
         if (!isPlaying) return@LaunchedEffect
         var previous = withFrameNanos { it }
+        var accMs = 0L
         while (true) {
             val now = withFrameNanos { it }
-            time[0] = (time[0] + ((now - previous) / 1_000_000_000f).coerceIn(0f, 0.08f)) % 420f
+            accMs += (now - previous) / 1_000_000L
             previous = now
+            if (accMs >= 33) {
+                time.floatValue = (time.floatValue + accMs / 1000f) % 420f
+                accMs = 0L
+            }
         }
     }
     return time
@@ -644,8 +662,14 @@ private fun rememberStageMotion(isPlaying: Boolean): FloatArray {
 
 /** 黑胶盘面（盘随播放转动、唱针贴在中央行高度） */
 @Composable
-private fun VinylStageDecoration(accent: Color, motion: FloatArray, unit: Float) {
-    Canvas(Modifier.fillMaxSize()) {
+private fun VinylStageDecoration(
+    accent: Color,
+    motion: androidx.compose.runtime.FloatState,
+    unit: Float
+) {
+    // modifier 稳定实例：文字层每帧重组时参数未变 → 装饰整体 skip，不重绘
+    val canvasMod = remember { Modifier.fillMaxSize() }
+    Canvas(canvasMod) {
         val center = Offset(-45f * unit, size.height / 2f)
         val radius = 140f * unit
         drawCircle(Color.White.copy(alpha = 0.02f), radius + 72f * unit, center)
@@ -657,7 +681,7 @@ private fun VinylStageDecoration(accent: Color, motion: FloatArray, unit: Float)
         }
         drawCircle(Color.White.copy(alpha = 0.14f), radius, center,
             style = androidx.compose.ui.graphics.drawscope.Stroke(unit))
-        rotate(motion[0] * (360f / 14f), center) {
+        rotate(motion.floatValue * (360f / 14f), center) {
             drawCircle(
                 Brush.radialGradient(listOf(Color(0xFFF4EFE1), Color(0xFFDCD0B8)), center, 59f * unit),
                 59f * unit, center
@@ -681,9 +705,14 @@ private fun VinylStageDecoration(accent: Color, motion: FloatArray, unit: Float)
  * 38 根横条，包络居中鼓起、两端收细，随 motion 相位摆动。
  */
 @Composable
-private fun PosterSoundwaveDecoration(accent: Color, motion: FloatArray, unit: Float) {
-    Canvas(Modifier.fillMaxSize()) {
-        val t = motion[0]
+private fun PosterSoundwaveDecoration(
+    accent: Color,
+    motion: androidx.compose.runtime.FloatState,
+    unit: Float
+) {
+    val canvasMod = remember { Modifier.fillMaxSize() }
+    Canvas(canvasMod) {
+        val t = motion.floatValue
         val bars = 38
         val topY = size.height * 0.18f
         val spanH = size.height * 0.64f
@@ -715,9 +744,14 @@ private fun PosterSoundwaveDecoration(accent: Color, motion: FloatArray, unit: F
  * 湖面中心柔光倒影 + 22 层透视水波涟漪随韵摆动。
  */
 @Composable
-private fun MirrorLakeStageDecoration(accent: Color, motion: FloatArray, unit: Float) {
-    Canvas(Modifier.fillMaxSize()) {
-        val t = motion[0]
+private fun MirrorLakeStageDecoration(
+    accent: Color,
+    motion: androidx.compose.runtime.FloatState,
+    unit: Float
+) {
+    val canvasMod = remember { Modifier.fillMaxSize() }
+    Canvas(canvasMod) {
+        val t = motion.floatValue
         val hz = size.height * 0.58f
         val cx = size.width * 0.5f
         drawLine(
@@ -767,11 +801,13 @@ private fun MirrorLakeStageDecoration(accent: Color, motion: FloatArray, unit: F
 @Composable
 private fun CrystalVinylStageDecoration(
     accent: Color,
-    motion: FloatArray,
+    motion: androidx.compose.runtime.FloatState,
     unit: Float,
     progress: Float
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // modifier 稳定实例：参数（accent/motion/progress量化后）未变时整体 skip
+    val canvasMod = remember { Modifier.fillMaxSize() }
+    BoxWithConstraints(canvasMod) {
         val density = androidx.compose.ui.platform.LocalDensity.current
         val w = with(density) { maxWidth.toPx() }
         val discDiam = 256.dp
@@ -801,7 +837,7 @@ private fun CrystalVinylStageDecoration(
                 r += 6.dp.toPx()
             }
             // 旋转高光
-            rotate(motion[0] * (360f / 22f), center) {
+            rotate(motion.floatValue * (360f / 22f), center) {
                 drawCircle(
                     Brush.sweepGradient(
                         0.0f to Color.Transparent,
@@ -864,7 +900,7 @@ private fun CrystalVinylStageDecoration(
                     )
                 }
                 .size(coreSize)
-                .graphicsLayer { rotationZ = motion[0] * (360f / 22f) }
+                .graphicsLayer { rotationZ = motion.floatValue * (360f / 22f) }
                 .clip(CircleShape)
                 .background(accent.copy(alpha = 0.22f))
                 .border(2.5.dp, Color.White.copy(alpha = 0.34f), CircleShape),

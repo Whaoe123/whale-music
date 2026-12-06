@@ -74,11 +74,16 @@ internal fun rememberProgressGlowPhase(
     LaunchedEffect(needAnim) {
         if (!needAnim) return@LaunchedEffect
         var prev = withFrameNanos { it }
+        var accMs = 0L
         while (true) {
             val now = withFrameNanos { it }
-            val dt = ((now - prev) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            accMs += (now - prev) / 1_000_000L
             prev = now
-            phase.floatValue = (phase.floatValue + dt) % 600f
+            // 30fps 限频：流光脉冲足够顺滑，进度条重绘成本减半
+            if (accMs >= 33) {
+                phase.floatValue = (phase.floatValue + accMs / 1000f) % 600f
+                accMs = 0L
+            }
         }
     }
     return phase

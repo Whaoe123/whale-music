@@ -443,7 +443,7 @@ fun PlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     // 歌词页收窄水平留白，让沉浸歌词更接近满宽
-                    .padding(horizontal = if (!landscape && immersive) 20.dp else 32.dp)
+                    .padding(horizontal = if (!landscape && immersive) 8.dp else 16.dp)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(
                         top = if (landscape) 12.dp else 4.dp,
@@ -1047,13 +1047,10 @@ private fun SongTextBlock(
             songNow.albumId < 0L -> "酷我"
             else -> "本地"
         }
-        // 来源放最前 + 强调色：歌手/专辑再长也不会把它挤出屏幕
-        val online = srcLabel != null && srcLabel != "本地"
+        // 来源放最前（正常配色，不特殊标蓝）；歌手/专辑再长也不会把它挤出屏幕
         val subtitle = buildAnnotatedString {
             if (srcLabel != null) {
-                withStyle(
-                    SpanStyle(color = if (online) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.78f))
-                ) { append(srcLabel) }
+                append(srcLabel)
                 append("  ·  ")
             }
             listOfNotNull(
