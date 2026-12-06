@@ -8,16 +8,35 @@ import org.json.JSONObject
 /**
  * 歌词样式（借鉴 Sonance 的舞台体系，MIT）。
  * stageLabel 是当前句上方小字里的英文舞台名。
+ *
+ * v1.41 起 FLUID/SPATIAL 升级为 Sonance v2.6 的新三套
+ * （动态海报声纹 / 镜湖水波空间），新增透明彩胶唱机；
+ * [fromId] 负责把旧存档 id 平滑迁移过去。
  */
 enum class LyricStyle(val id: String, val label: String, val stageLabel: String, val desc: String) {
     CLASSIC("classic", "经典", "CLASSIC", "上下滑动切歌的沉浸大字歌词"),
     VERTICAL("vertical", "竖屏歌词", "POETRY SCROLL", "古风右起竖排诗卷，支持中英混排自适应与横向滑动浏览"),
-    FLUID("fluid", "流体声波景深", "VOCAL FOCUS", "声波纹理衬底，远离当前句的歌词逐渐景深模糊"),
+    POSTER_WAVE(
+        "poster_wave", "动态海报声纹", "POSTER WAVE",
+        "右侧雕塑声纹带随韵律起伏，海报级字重反差大字歌词"
+    ),
     VINYL("vinyl", "黑胶环形声轨", "VINYL ORBIT", "黑胶盘面随播放旋转，时间戳内联在歌词左侧"),
-    SPATIAL("spatial", "3D 双向深空星廊", "SPATIAL STAGE", "网格地面向纵深延伸，歌词带倒影从远处飘来");
+    CRYSTAL_VINYL(
+        "crystal_vinyl", "透明彩胶唱机", "CRYSTAL VINYL",
+        "右上半透明磨砂水晶彩胶 + 环形进度 + 线性唱臂"
+    ),
+    MIRROR_LAKE(
+        "mirror_lake", "镜湖水波空间", "MIRROR LAKE",
+        "镜湖地平线 + 22 层实时水波涟漪，歌词落在湖面上"
+    );
 
     companion object {
-        fun fromId(id: String?): LyricStyle = entries.firstOrNull { it.id == id } ?: CLASSIC
+        fun fromId(id: String?): LyricStyle = when (id) {
+            // 旧版样式迁移（对齐 Sonance 的 fluid→poster_wave、spatial→mirror_lake）
+            "fluid" -> POSTER_WAVE
+            "spatial" -> MIRROR_LAKE
+            else -> entries.firstOrNull { it.id == id } ?: CLASSIC
+        }
     }
 }
 

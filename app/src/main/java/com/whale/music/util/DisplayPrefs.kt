@@ -18,10 +18,15 @@ object DisplayPrefs {
     private const val KEY_NAV_BAR = "nav_bar_enabled"
     private const val KEY_PLAYER_PAGE = "player_page_enabled"
     private const val KEY_STAGE_BG = "stage_background_v2"
+    private const val KEY_PROGRESS_GLOW = "progress_glow_style"
 
     /** 底部导航栏是否显示（默认开启） */
     private val _navBarEnabled = MutableStateFlow(true)
     val navBarEnabled: StateFlow<Boolean> = _navBarEnabled.asStateFlow()
+
+    /** 播放页进度条流光风格（默认关闭；见 ProgressGlowStyle） */
+    private val _progressGlow = MutableStateFlow("off")
+    val progressGlow: StateFlow<String> = _progressGlow.asStateFlow()
 
     /** 新版背景渲染（多光源 + 光晕 + 噪点抖动）；关掉回到旧的纯黑渐变 */
     private val _stageBackground = MutableStateFlow(true)
@@ -40,6 +45,12 @@ object DisplayPrefs {
         _navBarEnabled.value = prefs.getBoolean(KEY_NAV_BAR, true)
         _playerPageEnabled.value = prefs.getBoolean(KEY_PLAYER_PAGE, true)
         _stageBackground.value = prefs.getBoolean(KEY_STAGE_BG, true)
+        _progressGlow.value = prefs.getString(KEY_PROGRESS_GLOW, "off") ?: "off"
+    }
+
+    fun setProgressGlow(styleId: String) {
+        sp?.edit()?.putString(KEY_PROGRESS_GLOW, styleId)?.apply()
+        _progressGlow.value = styleId
     }
 
     fun setNavBarEnabled(enabled: Boolean) {

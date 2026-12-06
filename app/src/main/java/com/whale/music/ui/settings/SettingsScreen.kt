@@ -92,6 +92,8 @@ fun SettingsScreen(
     val playerPageEnabled by viewModel.playerPageEnabled.collectAsState()
     // 新版背景渲染（多光源 + 光晕 + 噪点）开关
     val stageBackgroundEnabled by viewModel.stageBackground.collectAsState()
+    // 进度条流光风格 id（off / mach_cone / starlight / plasma）
+    val progressGlowId by viewModel.progressGlow.collectAsState()
     // 背景自定义调参面板
     var showTuning by remember { mutableStateOf(false) }
     // 分区折叠：默认全部收起，点标题展开（页面更整洁）
@@ -392,6 +394,37 @@ fun SettingsScreen(
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
                     Text("调整", color = Color(0xFF7DD3FC), fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SettingsDivider()
+            Spacer(Modifier.height(6.dp))
+            // 进度条流光（Sonance 同款三套风格）
+            Column {
+                Text("进度条流光", color = Color.White, fontSize = 15.sp)
+                Text(
+                    "播放页进度条末端的流光尾迹：播放时脉冲，暂停自动停帧",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 11.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.whale.music.ui.player.ProgressGlowStyle.entries.forEach { st ->
+                        val sel = progressGlowId == st.id
+                        Text(
+                            st.label,
+                            fontSize = 12.sp,
+                            color = if (sel) Color.White else Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (sel) Color(0xFF60A5FA).copy(alpha = 0.28f)
+                                    else Color.White.copy(alpha = 0.08f)
+                                )
+                                .clickable { viewModel.setProgressGlow(st.id) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
         }

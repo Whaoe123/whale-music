@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,16 +43,22 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -77,6 +85,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.round
+import kotlin.math.roundToInt
 
 /*
  * 舞台歌词渲染 — 骨架移植自 Sonance（gxslcl/Sonance，MIT License，
@@ -209,14 +218,14 @@ fun StageLyrics(
             if (abs(target - stage.floatValue) < 0.001f) return@LaunchedEffect
             if (abs(target - stage.floatValue) > 3f) {
                 stage.floatValue = target // 拖进度条不飞扫几百行
-            } else if (style == LyricStyle.SPATIAL) {
+            } else if (style == LyricStyle.MIRROR_LAKE) {
                 animateStage(target, tween(900, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)))
             } else {
                 animateStage(target, spring(dampingRatio = 0.85f, stiffness = 140f))
             }
         }
 
-        val motion = rememberStageMotion(isPlaying && style != LyricStyle.FLUID)
+        val motion = rememberStageMotion(isPlaying)
         val measurer = rememberTextMeasurer()
         BoxWithConstraints(
             Modifier.fillMaxSize().clipToBounds()
@@ -239,20 +248,20 @@ fun StageLyrics(
             // 沉浸：歌词左右贴边（各留约 7dp 防裁切）；经典布局维持原边距
             val left = when (style) {
                 LyricStyle.VINYL -> w * 0.35f
-                LyricStyle.FLUID -> with(localDensity) { 24.dp.toPx() }
-                LyricStyle.SPATIAL -> w * 0.04f
+                LyricStyle.POSTER_WAVE -> with(localDensity) { 24.dp.toPx() }
+                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
                 else -> if (immersive) 6f * unit else w * 0.04f
             }
             val rightPad = when (style) {
-                LyricStyle.SPATIAL -> w * 0.04f
+                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
                 LyricStyle.CLASSIC, LyricStyle.VINYL -> if (immersive) 6f * unit else 16f * unit
                 else -> 16f * unit
             }
             val textWidth = (w - left - rightPad).coerceAtLeast(1f)
             val textWidthDp = with(localDensity) { textWidth.toDp() }
             val font = fontSizeSp * when (style) {
-                LyricStyle.FLUID -> 1.3f
-                LyricStyle.SPATIAL -> 1.15f
+                LyricStyle.POSTER_WAVE -> 1.3f
+                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> 1.15f
                 // 沉浸 / 黑胶：整体放大一档，长句折行后顶到两侧（经典布局维持原字号）
                 LyricStyle.CLASSIC -> if (immersive) 1.35f else 1f
                 LyricStyle.VINYL -> if (immersive) 1.18f else 1f
@@ -271,14 +280,6 @@ fun StageLyrics(
                 fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center
             )
-            val reflectionHeights = remember(lines, textWidth, fontSizeSp, localDensity, style, immersive) {
-                if (style == LyricStyle.SPATIAL) lines.map {
-                    measurer.measure(
-                        AnnotatedString(it.text), reflectionStyle,
-                        constraints = Constraints(maxWidth = textWidth.toInt().coerceAtLeast(1))
-                    ).size.height.toFloat()
-                } else emptyList()
-            }
             // 黑胶时间戳内联左侧：实测最宽时间戳定宽，所有句子左边缘对齐
             val vinylGutterPx = remember(style, lines, localDensity, immersive) {
                 if (style != LyricStyle.VINYL) {
@@ -306,9 +307,8 @@ fun StageLyrics(
                     ).size.height
                     with(localDensity) {
                         main + when (style) {
-                            LyricStyle.FLUID -> 34.dp.toPx()
-                            LyricStyle.SPATIAL -> 32.dp.toPx() +
-                                (reflectionHeights.getOrNull(index) ?: 0f) * 0.55f
+                            LyricStyle.POSTER_WAVE -> 34.dp.toPx()
+                            LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> 32.dp.toPx()
                             // 沉浸布局：行距拉开，歌词铺满整屏
                             LyricStyle.CLASSIC -> if (immersive) 28.dp.toPx() else 18.dp.toPx()
                             else -> 18.dp.toPx()
@@ -318,7 +318,7 @@ fun StageLyrics(
             }
             val centers = remember(heights, unit, style, immersive) {
                 val minSlot = when (style) {
-                    LyricStyle.FLUID -> 76f * unit
+                    LyricStyle.POSTER_WAVE -> 76f * unit
                     // 沉浸歌词：行槽更高，可见行铺满屏幕
                     LyricStyle.CLASSIC -> if (immersive) 84f * unit else 56f * unit
                     else -> 56f * unit
@@ -333,8 +333,12 @@ fun StageLyrics(
 
             when (style) {
                 LyricStyle.VINYL -> VinylStageDecoration(accent, motion, unit)
-                LyricStyle.SPATIAL -> SpatialStageDecoration(accent, motion, unit, Color.White)
-                LyricStyle.FLUID -> FluidWaveDecoration(accent, motion, unit)
+                LyricStyle.POSTER_WAVE -> PosterSoundwaveDecoration(accent, motion, unit)
+                LyricStyle.MIRROR_LAKE -> MirrorLakeStageDecoration(accent, motion, unit)
+                LyricStyle.CRYSTAL_VINYL -> CrystalVinylStageDecoration(
+                    accent, motion, unit,
+                    if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+                )
                 else -> Unit
             }
             // 手势检测器锚在 Unit 上、几何值走 rememberUpdatedState：
@@ -359,7 +363,7 @@ fun StageLyrics(
                     val cs = centersRef.value
                     if (cs.size >= 2) {
                         val st = styleRef.value
-                        val baseFraction = if (st == LyricStyle.FLUID) 0.44f else 0.5f
+                        val baseFraction = if (st == LyricStyle.POSTER_WAVE) 0.44f else 0.5f
                         val unitPx = stageUnitRef.value
                         val lo = maxOf(0, floor(aDown).toInt() - 4)
                         val hi = minOf(cs.lastIndex, ceil(aDown).toInt() + 4)
@@ -428,13 +432,8 @@ fun StageLyrics(
                             val velocity = tracker.calculateVelocity().y
                             if (abs(velocity) > FLING_MIN_VELOCITY) {
                                 val cs = centersRef.value
-                                val st = styleRef.value
-                                // SPATIAL 的未来句在上方，方向相反
-                                val travel = if (st == LyricStyle.SPATIAL) {
-                                    velocity * FLING_SECONDS
-                                } else {
-                                    -velocity * FLING_SECONDS
-                                }
+                                // 新三套与经典同向（旧 SPATIAL 的反向排布已移除）
+                                val travel = -velocity * FLING_SECONDS
                                 val base = lyricStageAnchor(cs, stage.floatValue)
                                 settleTo(lyricIndexAtCenter(cs, base + travel))
                             }
@@ -445,7 +444,7 @@ fun StageLyrics(
                         val cs = centersRef.value
                         if (cs.size < 2) return@detectVerticalDragGestures
                         val base = lyricStageAnchor(cs, stage.floatValue)
-                        val delta = if (styleRef.value == LyricStyle.SPATIAL) dragAmount else -dragAmount
+                        val delta = -dragAmount
                         val next = (base + delta).coerceIn(cs.first(), cs.last())
                         val snapped = lyricIndexAtCenter(cs, next)
                         val lineBefore = round(stage.floatValue).toInt()
@@ -468,13 +467,15 @@ fun StageLyrics(
                         val isCurrent = index == current
                         val emphasis = if (current >= 0) pose.emphasis else 0f
                         val base = lerpColor(Color.White.copy(alpha = 0.55f), accent, emphasis)
-                        val y = h * (if (style == LyricStyle.FLUID) 0.44f else 0.5f) + pose.y
+                        val y = h * (if (style == LyricStyle.POSTER_WAVE) 0.44f else 0.5f) + pose.y
                         val color = if (bgProfile != null && shouldAdapt(isCurrent, adaptMode)) {
                             lyricColor(base, y / h, isCurrent, bgProfile)
                         } else base
                         val blurDp = with(localDensity) { pose.blur.toDp() }
-                        // 沉浸居中对齐；经典布局左对齐（空间样式恒居中）
-                        val centered = style == LyricStyle.SPATIAL || (style == LyricStyle.CLASSIC && immersive)
+                        // 沉浸居中对齐；经典布局左对齐（镜湖 / 彩胶恒居中）
+                        val centered = style == LyricStyle.MIRROR_LAKE ||
+                            style == LyricStyle.CRYSTAL_VINYL ||
+                            (style == LyricStyle.CLASSIC && immersive)
                         Column(
                             horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
                             modifier = Modifier
@@ -563,46 +564,13 @@ fun StageLyrics(
                                 )
                             }
                             when (style) {
-                                LyricStyle.FLUID -> {
+                                LyricStyle.POSTER_WAVE, LyricStyle.CRYSTAL_VINYL -> {
                                     // 行进度只画在当前句且恒定透明度：旧行进/出不再闪
                                     if (isCurrent) {
                                         Spacer(Modifier.height(8.dp))
                                         LineProgressBeam(
                                             line, nextTimes[index], durationMs,
                                             smoothPos.value + offsetMs, 1f, accent
-                                        )
-                                    }
-                                }
-                                LyricStyle.SPATIAL -> {
-                                    Spacer(Modifier.height(8.dp))
-                                    val reflectionHeight = with(localDensity) {
-                                        (reflectionHeights.getOrNull(index) ?: 0f).toDp()
-                                    }
-                                    Box(
-                                        Modifier.fillMaxWidth().height(reflectionHeight * 0.55f)
-                                    ) {
-                                        Text(
-                                            line.text, style = reflectionStyle, color = accent,
-                                            modifier = Modifier.fillMaxWidth()
-                                                .wrapContentHeight(Alignment.Top, unbounded = true)
-                                                .requiredHeight(reflectionHeight)
-                                                .graphicsLayer {
-                                                    transformOrigin =
-                                                        androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
-                                                    scaleY = -0.55f
-                                                    translationY = size.height * 0.55f
-                                                    alpha = emphasis * 0.3f
-                                                    compositingStrategy = CompositingStrategy.Offscreen
-                                                }
-                                                .drawWithContent {
-                                                    drawContent()
-                                                    drawRect(
-                                                        Brush.verticalGradient(
-                                                            listOf(Color.Transparent, Color.Black)
-                                                        ),
-                                                        blendMode = BlendMode.DstIn
-                                                    )
-                                                }
                                         )
                                     }
                                 }
@@ -708,58 +676,206 @@ private fun VinylStageDecoration(accent: Color, motion: FloatArray, unit: Float)
     }
 }
 
-/** 3D 网格地面向纵深延伸 + 中央光晕 */
+/**
+ * 动态海报声纹（移植自 Sonance v2.6，MIT）：右侧雕塑声纹带随韵律起伏。
+ * 38 根横条，包络居中鼓起、两端收细，随 motion 相位摆动。
+ */
 @Composable
-private fun SpatialStageDecoration(accent: Color, motion: FloatArray, unit: Float, textColor: Color) {
+private fun PosterSoundwaveDecoration(accent: Color, motion: FloatArray, unit: Float) {
     Canvas(Modifier.fillMaxSize()) {
-        val horizon = Offset(size.width / 2f, size.height * 0.63f)
-        val gridColor = textColor.copy(alpha = 0.055f)
-        for (i in -7..7) {
-            drawLine(
-                gridColor, horizon + Offset(i * 8f * unit, 0f),
-                Offset(size.width / 2f + i * 65f * unit, size.height), unit
+        val t = motion[0]
+        val bars = 38
+        val topY = size.height * 0.18f
+        val spanH = size.height * 0.64f
+        val step = spanH / bars
+        val rightEdge = size.width - 14.dp.toPx()
+        val barH = 3.dp.toPx()
+        val corner = CornerRadius(barH * 0.5f, barH * 0.5f)
+        val minLen = 5.dp.toPx()
+        val maxExtra = 26.dp.toPx()
+        for (i in 0 until bars) {
+            val frac = i.toFloat() / (bars - 1).coerceAtLeast(1)
+            val env = kotlin.math.sin(frac * kotlin.math.PI).toFloat().coerceAtLeast(0f)
+            val wave = 0.5f + 0.5f * kotlin.math.sin(t * 3.1f - i * 0.34f) *
+                kotlin.math.cos(t * 1.65f + i * 0.19f)
+            val len = minLen + wave * maxExtra * env
+            val alpha = (0.16f + wave * 0.48f * env).coerceIn(0.08f, 0.72f)
+            drawRoundRect(
+                color = accent.copy(alpha = alpha),
+                topLeft = Offset(rightEdge - len, topY + i * step),
+                size = Size(len, barH),
+                cornerRadius = corner
             )
         }
-        val phase = (motion[0] / 6f) % 1f
-        for (i in 0..9) {
-            val depth = (i + phase) / 10f
-            val y = horizon.y + depth * depth * (size.height - horizon.y)
-            drawLine(gridColor.copy(alpha = depth * 0.055f), Offset(0f, y), Offset(size.width, y), unit)
-        }
-        val radius = 130f * unit
-        drawOval(
-            Brush.radialGradient(
-                listOf(accent.copy(alpha = 0.18f), Color.Transparent),
-                Offset(size.width / 2f, size.height / 2f + 30f * unit), radius
-            ),
-            topLeft = Offset(size.width / 2f - radius, size.height / 2f + 5f * unit),
-            size = Size(radius * 2f, 50f * unit)
-        )
     }
 }
 
-/** 流体声波：底部几道缓慢起伏的波纹 */
+/**
+ * 镜湖水波空间（移植自 Sonance v2.6，MIT）：58% 处镜湖地平线细光带 +
+ * 湖面中心柔光倒影 + 22 层透视水波涟漪随韵摆动。
+ */
 @Composable
-private fun FluidWaveDecoration(accent: Color, motion: FloatArray, unit: Float) {
+private fun MirrorLakeStageDecoration(accent: Color, motion: FloatArray, unit: Float) {
     Canvas(Modifier.fillMaxSize()) {
-        val baseY = size.height * 0.88f
-        for (wave in 0..2) {
-            val amp = (16f + wave * 8f) * unit
-            val speed = 0.6f + wave * 0.25f
-            val path = androidx.compose.ui.graphics.Path().apply {
-                moveTo(0f, baseY + wave * 12f * unit)
-                var x = 0f
-                while (x <= size.width) {
-                    val y = baseY + wave * 12f * unit +
-                        amp * kotlin.math.sin((x / size.width * 3.14f * 2f) + motion[0] * speed)
-                    lineTo(x, y)
-                    x += 12f
-                }
+        val t = motion[0]
+        val hz = size.height * 0.58f
+        val cx = size.width * 0.5f
+        drawLine(
+            brush = Brush.horizontalGradient(
+                listOf(Color.Transparent, accent.copy(alpha = 0.38f), Color.Transparent)
+            ),
+            start = Offset(0f, hz),
+            end = Offset(size.width, hz),
+            strokeWidth = 1.dp.toPx()
+        )
+        val glowR = size.width * 0.56f
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(accent.copy(alpha = 0.20f), accent.copy(alpha = 0.06f), Color.Transparent),
+                center = Offset(cx, hz + 22.dp.toPx()),
+                radius = glowR
+            ),
+            topLeft = Offset(0f, hz),
+            size = Size(size.width, size.height - hz)
+        )
+        val ripples = 22
+        val maxDrop = (size.height - hz - 24.dp.toPx()).coerceAtLeast(80f)
+        for (r in 0 until ripples) {
+            val depth = r.toFloat() / ripples
+            val y = hz + 10.dp.toPx() + depth * depth * maxDrop
+            val span = size.width * (0.15f + depth * 0.36f) +
+                kotlin.math.sin(t * 2.0f + r * 0.72f) * 14.dp.toPx()
+            val sway = kotlin.math.sin(t * 1.35f + r * 0.9f) * (6.dp.toPx() + depth * 12.dp.toPx())
+            val alpha = ((1f - depth) * 0.26f * (0.65f + 0.35f * kotlin.math.sin(t * 2.5f - r)))
+                .coerceIn(0f, 0.32f)
+            drawLine(
+                color = accent.copy(alpha = alpha),
+                start = Offset(cx - span + sway, y),
+                end = Offset(cx + span + sway, y),
+                strokeWidth = (1.1f + (1f - depth) * 1.2f).dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/**
+ * 透明彩胶唱机（移植自 Sonance v2.6，MIT）：右上半透明磨砂水晶彩胶 +
+ * 细沟槽 + 旋转高光 + 环形播放进度光弧 + 极简线性唱臂。
+ * 中央封面中标暂用主色磨砂占位（后续可接真实封面）。
+ */
+@Composable
+private fun CrystalVinylStageDecoration(
+    accent: Color,
+    motion: FloatArray,
+    unit: Float,
+    progress: Float
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val w = with(density) { maxWidth.toPx() }
+        val discDiam = 256.dp
+        val discPx = with(density) { discDiam.toPx() }
+        val center = Offset(w - discPx * 0.24f, with(density) { 132.dp.toPx() })
+        val radius = discPx * 0.5f
+        Canvas(Modifier.fillMaxSize()) {
+            // 柔和磨砂底盘（深色画布）
+            drawCircle(
+                Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.20f),
+                        Color.White.copy(alpha = 0.08f),
+                        Color.White.copy(alpha = 0.03f),
+                        Color.White.copy(alpha = 0.18f)
+                    ),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius,
+                center = center
+            )
+            // 细密唱片沟槽
+            var r = radius * 0.44f
+            while (r < radius * 0.96f) {
+                drawCircle(accent.copy(alpha = 0.09f), r, center, style = Stroke(1.dp.toPx()))
+                r += 6.dp.toPx()
             }
-            drawPath(
-                path,
-                accent.copy(alpha = 0.06f + wave * 0.02f),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(2.5f * unit)
+            // 旋转高光
+            rotate(motion[0] * (360f / 22f), center) {
+                drawCircle(
+                    Brush.sweepGradient(
+                        0.0f to Color.Transparent,
+                        0.15f to Color.White.copy(alpha = 0.18f),
+                        0.32f to Color.Transparent,
+                        0.68f to Color.White.copy(alpha = 0.12f),
+                        0.85f to Color.Transparent,
+                        1.0f to Color.Transparent,
+                        center = center
+                    ),
+                    radius = radius,
+                    center = center
+                )
+            }
+            // 外环描边 + 播放进度光弧
+            drawCircle(accent.copy(alpha = 0.22f), radius, center, style = Stroke(1.2.dp.toPx()))
+            val ringR = radius + 8.dp.toPx()
+            drawCircle(accent.copy(alpha = 0.12f), ringR, center, style = Stroke(1.5.dp.toPx()))
+            drawArc(
+                color = accent.copy(alpha = 0.85f),
+                startAngle = -90f,
+                sweepAngle = 360f * progress.coerceIn(0.02f, 1f),
+                useCenter = false,
+                topLeft = Offset(center.x - ringR, center.y - ringR),
+                size = Size(ringR * 2f, ringR * 2f),
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+            )
+            // 极简线性追踪唱臂
+            val armX = size.width - 15.dp.toPx()
+            val armTop = center.y - radius * 0.56f
+            val armH = radius * 1.05f
+            drawLine(
+                brush = Brush.verticalGradient(
+                    listOf(accent.copy(alpha = 0.52f), accent.copy(alpha = 0.10f)),
+                    startY = armTop,
+                    endY = armTop + armH
+                ),
+                start = Offset(armX, armTop),
+                end = Offset(armX, armTop + armH),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            val headY = armTop + armH * (0.20f + 0.58f * progress)
+            drawRoundRect(
+                color = accent.copy(alpha = 0.94f),
+                topLeft = Offset(armX - 5.dp.toPx(), headY - 10.dp.toPx()),
+                size = Size(10.dp.toPx(), 20.dp.toPx()),
+                cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+            )
+        }
+        // 彩胶中央旋转封面中标（磨砂占位 + 轴孔）
+        val coreSize = discDiam * 0.37f
+        val corePx = with(density) { coreSize.toPx() }
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        (center.x - corePx * 0.5f).roundToInt(),
+                        (center.y - corePx * 0.5f).roundToInt()
+                    )
+                }
+                .size(coreSize)
+                .graphicsLayer { rotationZ = motion[0] * (360f / 22f) }
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.22f))
+                .border(2.5.dp, Color.White.copy(alpha = 0.34f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF0E0F14))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
             )
         }
     }

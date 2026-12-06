@@ -104,8 +104,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -894,6 +898,7 @@ private fun LandscapeDock(
             .fillMaxWidth()
             .padding(start = 22.dp, end = 22.dp, bottom = 0.dp)
     ) {
+        val glowStyleId by com.whale.music.util.DisplayPrefs.progressGlow.collectAsState()
         GlowProgressBar(
             value = uiState.progress,
             accent = accent,
@@ -901,6 +906,8 @@ private fun LandscapeDock(
             thickness = 5.5.dp,
             dragThickness = 8.dp,
             haloSize = 15.dp,
+            glowStyle = com.whale.music.ui.player.ProgressGlowStyle.fromId(glowStyleId),
+            isPlaying = uiState.isPlaying,
             onSeek = { viewModel.seekTo(it) },
             onSeekFinished = { viewModel.seekTo(it) }
         )
@@ -1035,18 +1042,30 @@ private fun SongTextBlock(
         val srcLabel = when {
             songNow == null -> null
             songNow.albumId == PlayerViewModel.REMOTE_WY_ALBUM_ID -> "网易云"
-            songNow.albumId == PlayerViewModel.REMOTE_LX_ALBUM_ID -> "自定义"
+            songNow.albumId == PlayerViewModel.REMOTE_LX_ALBUM_ID -> "lx 音源"
             songNow.albumId == PlayerViewModel.REMOTE_BILI_ALBUM_ID -> "B站"
             songNow.albumId < 0L -> "酷我"
             else -> "本地"
         }
-        val subtitle = listOfNotNull(
-            songNow?.artist?.takeIf { it.isNotBlank() },
-            songNow?.album?.takeIf { it.isNotBlank() },
-            srcLabel
-        ).joinToString("  ·  ")
+        // 来源放最前 + 强调色：歌手/专辑再长也不会把它挤出屏幕
+        val online = srcLabel != null && srcLabel != "本地"
+        val subtitle = buildAnnotatedString {
+            if (srcLabel != null) {
+                withStyle(
+                    SpanStyle(color = if (online) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.78f))
+                ) { append(srcLabel) }
+                append("  ·  ")
+            }
+            listOfNotNull(
+                songNow?.artist?.takeIf { it.isNotBlank() },
+                songNow?.album?.takeIf { it.isNotBlank() }
+            ).forEachIndexed { i, part ->
+                if (i > 0) append("  ·  ")
+                append(part)
+            }
+        }
         Text(
-            text = subtitle.ifBlank { "左右滑到「Whale-汽水」挑一首" },
+            text = if (subtitle.isEmpty()) AnnotatedString("左右滑到「Whale-汽水」挑一首") else subtitle,
             fontSize = 14.sp, color = Color.White.copy(alpha = 0.62f),
             maxLines = 1, overflow = TextOverflow.Ellipsis
         )
@@ -1493,6 +1512,8 @@ internal fun ProgressArea(
     val progress = uiState.progress
     val currentPosition = uiState.currentPosition
     val duration = uiState.duration
+    // 流光尾迹（设置 → 界面 → 进度条流光）
+    val glowStyle by com.whale.music.util.DisplayPrefs.progressGlow.collectAsState()
 
     // 歌词页紧凑型 ↔ 常规型：全部参数平滑过渡，切换页不跳变
     val barH by animateDpAsState((if (compact) 18.dp else 28.dp) * sizeScale, tween(240), label = "progBarH")
@@ -1508,6 +1529,8 @@ internal fun ProgressArea(
         thickness = trackTh,
         dragThickness = dragTh,
         haloSize = haloDp,
+        glowStyle = com.whale.music.ui.player.ProgressGlowStyle.fromId(glowStyle),
+        isPlaying = uiState.isPlaying,
         onSeek = { viewModel.seekTo(it) },
         onSeekFinished = { viewModel.seekTo(it) }
     )

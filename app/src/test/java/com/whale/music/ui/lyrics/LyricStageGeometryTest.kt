@@ -66,20 +66,32 @@ class LyricStageGeometryTest {
 
     @Test
     fun `pose emphasis peaks at current line`() {
-        val poseNow = lyricStagePose(LyricStyle.FLUID, 0f, 0f, 1f, 0)
-        val poseNext = lyricStagePose(LyricStyle.FLUID, 1f, 100f, 1f, 1)
+        val poseNow = lyricStagePose(LyricStyle.POSTER_WAVE, 0f, 0f, 1f, 0)
+        val poseNext = lyricStagePose(LyricStyle.POSTER_WAVE, 1f, 100f, 1f, 1)
         assertTrue(poseNow.emphasis > 0.99f)
         assertTrue(poseNow.opacity > poseNext.opacity)
         assertTrue(poseNext.blur > 0f)
     }
 
     @Test
-    fun `spatial future lines use opposite vertical direction`() {
-        val future = lyricStagePose(LyricStyle.SPATIAL, 1f, 50f, 1f, 0)
-        val past = lyricStagePose(LyricStyle.SPATIAL, -1f, 50f, 1f, 0)
-        // y = -distance * perspective：未来句向上
-        assertTrue(future.y < 0f)
-        assertTrue(past.y < 0f)
-        assertTrue(future.rotationX != 0f)
+    fun `mirror lake pose stays normal direction for both sides`() {
+        val future = lyricStagePose(LyricStyle.MIRROR_LAKE, 1f, 50f, 1f, 0)
+        val past = lyricStagePose(LyricStyle.MIRROR_LAKE, -1f, 50f, 1f, 0)
+        // 镜湖是正常向下排布（不再像旧 SPATIAL 那样反向），无透视翻转
+        assertEquals(50f, future.y, 0.01f)
+        assertEquals(50f, past.y, 0.01f)
+        assertEquals(0f, future.rotationX, 0.01f)
+        // 当前句比远句亮
+        val now = lyricStagePose(LyricStyle.MIRROR_LAKE, 0f, 0f, 1f, 0)
+        assertTrue(now.emphasis > future.emphasis)
+    }
+
+    @Test
+    fun `crystal vinyl pose is centered and bright`() {
+        val now = lyricStagePose(LyricStyle.CRYSTAL_VINYL, 0f, 0f, 1f, 0)
+        val far = lyricStagePose(LyricStyle.CRYSTAL_VINYL, 2f, 160f, 1f, 2)
+        assertEquals(0f, now.x, 0.01f)
+        assertTrue(now.emphasis > 0.99f)
+        assertTrue(now.opacity > far.opacity)
     }
 }
