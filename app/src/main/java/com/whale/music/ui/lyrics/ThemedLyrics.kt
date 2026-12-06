@@ -218,14 +218,13 @@ fun StageLyrics(
             if (abs(target - stage.floatValue) < 0.001f) return@LaunchedEffect
             if (abs(target - stage.floatValue) > 3f) {
                 stage.floatValue = target // 拖进度条不飞扫几百行
-            } else if (style == LyricStyle.MIRROR_LAKE) {
+            } else if (style == LyricStyle.SPATIAL) {
                 animateStage(target, tween(900, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)))
             } else {
                 animateStage(target, spring(dampingRatio = 0.85f, stiffness = 140f))
             }
         }
 
-        val motion = rememberStageMotion(isPlaying)
         val measurer = rememberTextMeasurer()
         BoxWithConstraints(
             Modifier.fillMaxSize().clipToBounds()
@@ -248,20 +247,20 @@ fun StageLyrics(
             // 沉浸：歌词左右贴边（各留约 7dp 防裁切）；经典布局维持原边距
             val left = when (style) {
                 LyricStyle.VINYL -> w * 0.35f
-                LyricStyle.POSTER_WAVE -> with(localDensity) { 24.dp.toPx() }
-                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
+                LyricStyle.FLUID, LyricStyle.POSTER_WAVE -> with(localDensity) { 24.dp.toPx() }
+                LyricStyle.SPATIAL, LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
                 else -> if (immersive) 6f * unit else w * 0.04f
             }
             val rightPad = when (style) {
-                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
+                LyricStyle.SPATIAL, LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
                 LyricStyle.CLASSIC, LyricStyle.VINYL -> if (immersive) 6f * unit else 16f * unit
                 else -> 16f * unit
             }
             val textWidth = (w - left - rightPad).coerceAtLeast(1f)
             val textWidthDp = with(localDensity) { textWidth.toDp() }
             val font = fontSizeSp * when (style) {
-                LyricStyle.POSTER_WAVE -> 1.3f
-                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> 1.15f
+                LyricStyle.FLUID, LyricStyle.POSTER_WAVE -> 1.3f
+                LyricStyle.SPATIAL, LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> 1.15f
                 // 沉浸 / 黑胶：整体放大一档，长句折行后顶到两侧（经典布局维持原字号）
                 LyricStyle.CLASSIC -> if (immersive) 1.35f else 1f
                 LyricStyle.VINYL -> if (immersive) 1.18f else 1f
@@ -280,6 +279,14 @@ fun StageLyrics(
                 fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center
             )
+            val reflectionHeights = remember(lines, textWidth, fontSizeSp, localDensity, style, immersive) {
+                if (style == LyricStyle.SPATIAL) lines.map {
+                    measurer.measure(
+                        AnnotatedString(it.text), reflectionStyle,
+                        constraints = Constraints(maxWidth = textWidth.toInt().coerceAtLeast(1))
+                    ).size.height.toFloat()
+                } else emptyList()
+            }
             // 黑胶时间戳内联左侧：实测最宽时间戳定宽，所有句子左边缘对齐
             val vinylGutterPx = remember(style, lines, localDensity, immersive) {
                 if (style != LyricStyle.VINYL) {
@@ -307,7 +314,9 @@ fun StageLyrics(
                     ).size.height
                     with(localDensity) {
                         main + when (style) {
-                            LyricStyle.POSTER_WAVE -> 34.dp.toPx()
+                            LyricStyle.FLUID, LyricStyle.POSTER_WAVE -> 34.dp.toPx()
+                            LyricStyle.SPATIAL -> 32.dp.toPx() +
+                                (reflectionHeights.getOrNull(index) ?: 0f) * 0.55f
                             LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> 32.dp.toPx()
                             // 沉浸布局：行距拉开，歌词铺满整屏
                             LyricStyle.CLASSIC -> if (immersive) 28.dp.toPx() else 18.dp.toPx()
@@ -318,7 +327,7 @@ fun StageLyrics(
             }
             val centers = remember(heights, unit, style, immersive) {
                 val minSlot = when (style) {
-                    LyricStyle.POSTER_WAVE -> 76f * unit
+                    LyricStyle.FLUID, LyricStyle.POSTER_WAVE -> 76f * unit
                     // 沉浸歌词：行槽更高，可见行铺满屏幕
                     LyricStyle.CLASSIC -> if (immersive) 84f * unit else 56f * unit
                     else -> 56f * unit
@@ -331,19 +340,8 @@ fun StageLyrics(
             val from = maxOf(0, floor(a).toInt() - 4)
             val to = minOf(lines.lastIndex, ceil(a).toInt() + 4)
 
-            when (style) {
-                LyricStyle.VINYL -> VinylStageDecoration(accent, motion, unit)
-                LyricStyle.POSTER_WAVE -> PosterSoundwaveDecoration(accent, motion, unit)
-                LyricStyle.MIRROR_LAKE -> MirrorLakeStageDecoration(accent, motion, unit)
-                LyricStyle.CRYSTAL_VINYL -> CrystalVinylStageDecoration(
-                    accent, motion, unit,
-                    // 进度量化到 1% 档：档内参数相等 → 装饰 skip，不跟文字层每帧重绘
-                    if (durationMs > 0) {
-                        ((positionMs * 100 / durationMs).toInt() / 100f).coerceIn(0f, 1f)
-                    } else 0f
-                )
-                else -> Unit
-            }
+            // 舞台装饰已上提到播放页全屏层（LyricStageDecor：0dp 贴屏幕边），
+            // 这里不再绘制，文字层保持原内边距。
             // 手势检测器锚在 Unit 上、几何值走 rememberUpdatedState：
             // 控件显隐会重新测量舞台，旧写法 (centers, style) 作 key 会重启检测器，
             // 正在进行的第一次点击/拖动被吞掉（症状：第一下只唤醒了控件）。
@@ -366,7 +364,8 @@ fun StageLyrics(
                     val cs = centersRef.value
                     if (cs.size >= 2) {
                         val st = styleRef.value
-                        val baseFraction = if (st == LyricStyle.POSTER_WAVE) 0.44f else 0.5f
+                        val baseFraction =
+                            if (st == LyricStyle.FLUID || st == LyricStyle.POSTER_WAVE) 0.44f else 0.5f
                         val unitPx = stageUnitRef.value
                         val lo = maxOf(0, floor(aDown).toInt() - 4)
                         val hi = minOf(cs.lastIndex, ceil(aDown).toInt() + 4)
@@ -435,8 +434,13 @@ fun StageLyrics(
                             val velocity = tracker.calculateVelocity().y
                             if (abs(velocity) > FLING_MIN_VELOCITY) {
                                 val cs = centersRef.value
-                                // 新三套与经典同向（旧 SPATIAL 的反向排布已移除）
-                                val travel = -velocity * FLING_SECONDS
+                                val st = styleRef.value
+                                // SPATIAL 的未来句在上方，方向相反
+                                val travel = if (st == LyricStyle.SPATIAL) {
+                                    velocity * FLING_SECONDS
+                                } else {
+                                    -velocity * FLING_SECONDS
+                                }
                                 val base = lyricStageAnchor(cs, stage.floatValue)
                                 settleTo(lyricIndexAtCenter(cs, base + travel))
                             }
@@ -447,7 +451,7 @@ fun StageLyrics(
                         val cs = centersRef.value
                         if (cs.size < 2) return@detectVerticalDragGestures
                         val base = lyricStageAnchor(cs, stage.floatValue)
-                        val delta = -dragAmount
+                        val delta = if (styleRef.value == LyricStyle.SPATIAL) dragAmount else -dragAmount
                         val next = (base + delta).coerceIn(cs.first(), cs.last())
                         val snapped = lyricIndexAtCenter(cs, next)
                         val lineBefore = round(stage.floatValue).toInt()
@@ -470,13 +474,14 @@ fun StageLyrics(
                         val isCurrent = index == current
                         val emphasis = if (current >= 0) pose.emphasis else 0f
                         val base = lerpColor(Color.White.copy(alpha = 0.55f), accent, emphasis)
-                        val y = h * (if (style == LyricStyle.POSTER_WAVE) 0.44f else 0.5f) + pose.y
+                        val y = h * (if (style == LyricStyle.FLUID || style == LyricStyle.POSTER_WAVE) 0.44f else 0.5f) + pose.y
                         val color = if (bgProfile != null && shouldAdapt(isCurrent, adaptMode)) {
                             lyricColor(base, y / h, isCurrent, bgProfile)
                         } else base
                         val blurDp = with(localDensity) { pose.blur.toDp() }
-                        // 沉浸居中对齐；经典布局左对齐（镜湖 / 彩胶恒居中）
-                        val centered = style == LyricStyle.MIRROR_LAKE ||
+                        // 沉浸居中对齐；经典布局左对齐（深空 / 镜湖 / 彩胶恒居中）
+                        val centered = style == LyricStyle.SPATIAL ||
+                            style == LyricStyle.MIRROR_LAKE ||
                             style == LyricStyle.CRYSTAL_VINYL ||
                             (style == LyricStyle.CLASSIC && immersive)
                         Column(
@@ -573,13 +578,46 @@ fun StageLyrics(
                                 )
                             }
                             when (style) {
-                                LyricStyle.POSTER_WAVE, LyricStyle.CRYSTAL_VINYL -> {
+                                LyricStyle.FLUID, LyricStyle.POSTER_WAVE, LyricStyle.CRYSTAL_VINYL -> {
                                     // 行进度只画在当前句且恒定透明度：旧行进/出不再闪
                                     if (isCurrent) {
                                         Spacer(Modifier.height(8.dp))
                                         LineProgressBeam(
                                             line, nextTimes[index], durationMs,
                                             smoothPos.value + offsetMs, 1f, accent
+                                        )
+                                    }
+                                }
+                                LyricStyle.SPATIAL -> {
+                                    Spacer(Modifier.height(8.dp))
+                                    val reflectionHeight = with(localDensity) {
+                                        (reflectionHeights.getOrNull(index) ?: 0f).toDp()
+                                    }
+                                    Box(
+                                        Modifier.fillMaxWidth().height(reflectionHeight * 0.55f)
+                                    ) {
+                                        Text(
+                                            line.text, style = reflectionStyle, color = accent,
+                                            modifier = Modifier.fillMaxWidth()
+                                                .wrapContentHeight(Alignment.Top, unbounded = true)
+                                                .requiredHeight(reflectionHeight)
+                                                .graphicsLayer {
+                                                    transformOrigin =
+                                                        androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+                                                    scaleY = -0.55f
+                                                    translationY = size.height * 0.55f
+                                                    alpha = emphasis * 0.3f
+                                                    compositingStrategy = CompositingStrategy.Offscreen
+                                                }
+                                                .drawWithContent {
+                                                    drawContent()
+                                                    drawRect(
+                                                        Brush.verticalGradient(
+                                                            listOf(Color.Transparent, Color.Black)
+                                                        ),
+                                                        blendMode = BlendMode.DstIn
+                                                    )
+                                                }
                                         )
                                     }
                                 }
@@ -658,6 +696,120 @@ private fun rememberStageMotion(isPlaying: Boolean): androidx.compose.runtime.Fl
         }
     }
     return time
+}
+
+/** 3D 网格地面向纵深延伸 + 中央光晕（3D 深空星廊） */
+@Composable
+private fun SpatialStageDecoration(
+    accent: Color,
+    motion: androidx.compose.runtime.FloatState,
+    unit: Float,
+    textColor: Color
+) {
+    val canvasMod = remember { Modifier.fillMaxSize() }
+    Canvas(canvasMod) {
+        val horizon = Offset(size.width / 2f, size.height * 0.63f)
+        val gridColor = textColor.copy(alpha = 0.055f)
+        for (i in -7..7) {
+            drawLine(
+                gridColor, horizon + Offset(i * 8f * unit, 0f),
+                Offset(size.width / 2f + i * 65f * unit, size.height), unit
+            )
+        }
+        val phase = (motion.floatValue / 6f) % 1f
+        for (i in 0..9) {
+            val depth = (i + phase) / 10f
+            val y = horizon.y + depth * depth * (size.height - horizon.y)
+            drawLine(gridColor.copy(alpha = depth * 0.055f), Offset(0f, y), Offset(size.width, y), unit)
+        }
+        val radius = 130f * unit
+        drawOval(
+            Brush.radialGradient(
+                listOf(accent.copy(alpha = 0.18f), Color.Transparent),
+                Offset(size.width / 2f, size.height / 2f + 30f * unit), radius
+            ),
+            topLeft = Offset(size.width / 2f - radius, size.height / 2f + 5f * unit),
+            size = Size(radius * 2f, 50f * unit)
+        )
+    }
+}
+
+/** 流体声波：底部几道缓慢起伏的波纹（流体景深） */
+@Composable
+private fun FluidWaveDecoration(
+    accent: Color,
+    motion: androidx.compose.runtime.FloatState,
+    unit: Float
+) {
+    val canvasMod = remember { Modifier.fillMaxSize() }
+    Canvas(canvasMod) {
+        val baseY = size.height * 0.88f
+        for (wave in 0..2) {
+            val amp = (16f + wave * 8f) * unit
+            val speed = 0.6f + wave * 0.25f
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(0f, baseY + wave * 12f * unit)
+                var x = 0f
+                while (x <= size.width) {
+                    val y = baseY + wave * 12f * unit +
+                        amp * kotlin.math.sin((x / size.width * 3.14f * 2f) + motion.floatValue * speed)
+                    lineTo(x, y)
+                    x += 12f
+                }
+            }
+            drawPath(
+                path,
+                accent.copy(alpha = 0.06f + wave * 0.02f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(2.5f * unit)
+            )
+        }
+    }
+}
+
+/**
+ * 歌词舞台装饰**全屏层**（黑胶 / 流体 / 深空 / 声纹 / 彩胶 / 水波）：
+ * 由播放页在歌词页 20/32dp 内边距**之外**调用，装饰直接 0dp 贴到屏幕边；
+ * 文字与控件保持原内边距不变。
+ *
+ * 内部自管相位（30fps 限频）与重组隔离：参数不变即整体 skip，
+ * 不跟文字层的平滑滚动每帧重绘。
+ */
+@Composable
+fun LyricStageDecor(
+    style: LyricStyle,
+    accent: Color,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    modifier: Modifier = Modifier
+) {
+    when (style) {
+        LyricStyle.VINYL, LyricStyle.FLUID, LyricStyle.SPATIAL,
+        LyricStyle.POSTER_WAVE, LyricStyle.CRYSTAL_VINYL, LyricStyle.MIRROR_LAKE -> Unit
+        else -> return
+    }
+    // 流体景深沿用旧行为：相位定格（波纹不随播放摆动）
+    val motion = rememberStageMotion(isPlaying && style != LyricStyle.FLUID)
+    BoxWithConstraints(modifier) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val w = with(density) { maxWidth.toPx() }
+        val unit = w / 336f
+        when (style) {
+            LyricStyle.VINYL -> VinylStageDecoration(accent, motion, unit)
+            LyricStyle.FLUID -> FluidWaveDecoration(accent, motion, unit)
+            LyricStyle.SPATIAL -> SpatialStageDecoration(accent, motion, unit, Color.White)
+            LyricStyle.POSTER_WAVE -> PosterSoundwaveDecoration(accent, motion, unit)
+            LyricStyle.MIRROR_LAKE -> MirrorLakeStageDecoration(accent, motion, unit)
+            LyricStyle.CRYSTAL_VINYL -> CrystalVinylStageDecoration(
+                accent, motion, unit,
+                // 进度量化到 1% 档：档内参数相等 → 装饰 skip
+                if (durationMs > 0) {
+                    ((positionMs * 100 / durationMs).toInt() / 100f).coerceIn(0f, 1f)
+                } else 0f
+            )
+            else -> Unit
+        }
+    }
 }
 
 /** 黑胶盘面（盘随播放转动、唱针贴在中央行高度） */

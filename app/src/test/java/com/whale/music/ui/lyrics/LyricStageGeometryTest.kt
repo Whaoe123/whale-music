@@ -74,6 +74,24 @@ class LyricStageGeometryTest {
     }
 
     @Test
+    fun `fluid depth pose blurs distant lines`() {
+        val poseNow = lyricStagePose(LyricStyle.FLUID, 0f, 0f, 1f, 0)
+        val poseNext = lyricStagePose(LyricStyle.FLUID, 1f, 100f, 1f, 1)
+        assertTrue(poseNow.emphasis > 0.99f)
+        assertTrue(poseNext.blur > 0f)
+    }
+
+    @Test
+    fun `spatial future lines use opposite vertical direction`() {
+        val future = lyricStagePose(LyricStyle.SPATIAL, 1f, 50f, 1f, 0)
+        val past = lyricStagePose(LyricStyle.SPATIAL, -1f, 50f, 1f, 0)
+        // y = -distance * perspective：未来句向上
+        assertTrue(future.y < 0f)
+        assertTrue(past.y < 0f)
+        assertTrue(future.rotationX != 0f)
+    }
+
+    @Test
     fun `mirror lake pose stays normal direction for both sides`() {
         val future = lyricStagePose(LyricStyle.MIRROR_LAKE, 1f, 50f, 1f, 0)
         val past = lyricStagePose(LyricStyle.MIRROR_LAKE, -1f, 50f, 1f, 0)

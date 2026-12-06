@@ -239,6 +239,7 @@ fun PlayerScreen(
     val hideStatusBar by com.whale.music.ui.lyrics.LyricPrefs.hideStatusBar.collectAsState()
     // 沉浸歌词页开关：关 = 经典布局（歌名块 + 常规进度条 + 玻璃卡片）
     val immersive by com.whale.music.ui.lyrics.LyricPrefs.immersivePage.collectAsState()
+    val lyricStyle by com.whale.music.ui.lyrics.LyricPrefs.style.collectAsState()
     val songNow = currentSong
     // 横屏：Coverflow 封面墙 + 左封面右歌词 + 横排底部
     val landscape = LocalConfiguration.current.let {
@@ -439,6 +440,15 @@ fun PlayerScreen(
                     )
                 }
             }
+            // 歌词舞台装饰全屏层：0dp 贴屏幕边（黑胶/流体/深空/声纹/彩胶/水波），
+            // 不吃下面 Column 的 20/32dp 内边距；文字与控件保持原样
+            LyricDecorLayer(
+                viewModel = viewModel,
+                style = lyricStyle,
+                accent = stageAccent,
+                isPlaying = isPlaying,
+                visible = pagerState.currentPage == 1 && lyrics.isNotEmpty()
+            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1023,8 +1033,32 @@ private fun DockTransport(
     }
 }
 
-/** 歌曲信息块：标题跑马灯 + 「歌手 · 专辑 · 来源」副行（竖屏/横屏共用） */
+/**
+ * 歌词装饰全屏层宿主：自己收集播放进度（只有它按 500ms 重组，
+ * 不拖累整页），装饰参数量化后未变即 skip，动画由装饰内部相位自驱。
+ */
 @Composable
+private fun LyricDecorLayer(
+    viewModel: PlayerViewModel,
+    style: com.whale.music.ui.lyrics.LyricStyle,
+    accent: Color,
+    isPlaying: Boolean,
+    visible: Boolean
+) {
+    if (!visible) return
+    val uiState by viewModel.uiState.collectAsState()
+    val decorMod = remember { Modifier.fillMaxSize() }
+    com.whale.music.ui.lyrics.LyricStageDecor(
+        style = style,
+        accent = accent,
+        isPlaying = isPlaying,
+        positionMs = uiState.currentPosition,
+        durationMs = uiState.duration,
+        modifier = decorMod
+    )
+}
+
+/** 歌曲信息块：标题跑马灯 + 「歌手 · 专辑 · 来源」副行（竖屏/横屏共用） */@Composable
 private fun SongTextBlock(
     songNow: Song?,
     modifier: Modifier = Modifier,
