@@ -447,7 +447,8 @@ fun PlayerScreen(
                 style = lyricStyle,
                 accent = stageAccent,
                 isPlaying = isPlaying,
-                visible = pagerState.currentPage == 1 && lyrics.isNotEmpty()
+                visible = pagerState.currentPage == 1 && lyrics.isNotEmpty(),
+                artwork = artUri
             )
             Column(
                 modifier = Modifier
@@ -1043,7 +1044,8 @@ private fun LyricDecorLayer(
     style: com.whale.music.ui.lyrics.LyricStyle,
     accent: Color,
     isPlaying: Boolean,
-    visible: Boolean
+    visible: Boolean,
+    artwork: Any? = null
 ) {
     if (!visible) return
     val uiState by viewModel.uiState.collectAsState()
@@ -1054,7 +1056,8 @@ private fun LyricDecorLayer(
         isPlaying = isPlaying,
         positionMs = uiState.currentPosition,
         durationMs = uiState.duration,
-        modifier = decorMod
+        modifier = decorMod,
+        artwork = artwork
     )
 }
 

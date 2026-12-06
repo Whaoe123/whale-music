@@ -474,7 +474,17 @@ fun StageLyrics(
                         val isCurrent = index == current
                         val emphasis = if (current >= 0) pose.emphasis else 0f
                         val base = lerpColor(Color.White.copy(alpha = 0.55f), accent, emphasis)
-                        val y = h * (if (style == LyricStyle.FLUID || style == LyricStyle.POSTER_WAVE) 0.44f else 0.5f) + pose.y
+                        val y = h * (when {
+                            // 镜湖：当前句贴在地平线上方，像刚从水里冒出来
+                            style == LyricStyle.MIRROR_LAKE -> 0.48f
+                            style == LyricStyle.FLUID || style == LyricStyle.POSTER_WAVE -> 0.44f
+                            else -> 0.5f
+                        }) + pose.y
+                        // 镜湖：地平线（58%h）以下一律不显示歌词；未来句在水面附近
+                        // 0.50h~0.58h 区间自下而上渐显 —— 词从水里冒出来的效果
+                        val lakeFade = if (style == LyricStyle.MIRROR_LAKE) {
+                            ((h * 0.58f - y) / (h * 0.08f)).coerceIn(0f, 1f)
+                        } else 1f
                         val color = if (bgProfile != null && shouldAdapt(isCurrent, adaptMode)) {
                             lyricColor(base, y / h, isCurrent, bgProfile)
                         } else base
@@ -499,7 +509,7 @@ fun StageLyrics(
                                     rotationZ = pose.rotationZ
                                     rotationX = pose.rotationX
                                     cameraDistance = 700f * unit
-                                    alpha = pose.opacity
+                                    alpha = pose.opacity * lakeFade
                                 }
                                 .then(if (pose.blur > 0.5f) Modifier.blur(blurDp) else Modifier)
                                 .zIndex(emphasis + 2f)
@@ -781,7 +791,9 @@ fun LyricStageDecor(
     isPlaying: Boolean,
     positionMs: Long,
     durationMs: Long,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 歌曲封面（透明彩胶中心的旋转中标用；null = 主色占位） */
+    artwork: Any? = null
 ) {
     when (style) {
         LyricStyle.VINYL, LyricStyle.FLUID, LyricStyle.SPATIAL,
@@ -805,7 +817,8 @@ fun LyricStageDecor(
                 // 进度量化到 1% 档：档内参数相等 → 装饰 skip
                 if (durationMs > 0) {
                     ((positionMs * 100 / durationMs).toInt() / 100f).coerceIn(0f, 1f)
-                } else 0f
+                } else 0f,
+                artwork
             )
             else -> Unit
         }
@@ -955,7 +968,8 @@ private fun CrystalVinylStageDecoration(
     accent: Color,
     motion: androidx.compose.runtime.FloatState,
     unit: Float,
-    progress: Float
+    progress: Float,
+    artwork: Any? = null
 ) {
     // modifier 稳定实例：参数（accent/motion/progress量化后）未变时整体 skip
     val canvasMod = remember { Modifier.fillMaxSize() }
@@ -1058,6 +1072,15 @@ private fun CrystalVinylStageDecoration(
                 .border(2.5.dp, Color.White.copy(alpha = 0.34f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
+            // 中心中标：真实歌曲封面（随盘旋转，22 秒一圈）；没封面时退回主色占位
+            if (artwork != null) {
+                coil3.compose.AsyncImage(
+                    model = artwork,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Box(
                 Modifier
                     .size(12.dp)
