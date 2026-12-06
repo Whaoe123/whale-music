@@ -443,7 +443,7 @@ fun PlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     // 歌词页收窄水平留白，让沉浸歌词更接近满宽
-                    .padding(horizontal = if (!landscape && immersive) 8.dp else 16.dp)
+                    .padding(horizontal = if (!landscape && immersive) 20.dp else 32.dp)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(
                         top = if (landscape) 12.dp else 4.dp,

@@ -248,12 +248,12 @@ fun StageLyrics(
             // 沉浸：歌词左右贴边（各留约 7dp 防裁切）；经典布局维持原边距
             val left = when (style) {
                 LyricStyle.VINYL -> w * 0.35f
-                LyricStyle.POSTER_WAVE -> with(localDensity) { 2.dp.toPx() }
-                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.012f
+                LyricStyle.POSTER_WAVE -> with(localDensity) { 24.dp.toPx() }
+                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
                 else -> if (immersive) 6f * unit else w * 0.04f
             }
             val rightPad = when (style) {
-                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.012f
+                LyricStyle.MIRROR_LAKE, LyricStyle.CRYSTAL_VINYL -> w * 0.04f
                 LyricStyle.CLASSIC, LyricStyle.VINYL -> if (immersive) 6f * unit else 16f * unit
                 else -> 16f * unit
             }
