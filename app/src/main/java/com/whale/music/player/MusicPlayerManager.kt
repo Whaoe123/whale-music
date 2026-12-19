@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
@@ -219,6 +221,12 @@ class MusicPlayerManager @Inject constructor(
     )
     val playMode: StateFlow<PlayMode> = _playMode.asStateFlow()
 
+    // ───────── 定时关闭（睡眠定时） ─────────
+
+    private val _sleepTimer = MutableStateFlow<SleepTimerState>(SleepTimerState.Off)
+    val sleepTimer: StateFlow<SleepTimerState> = _sleepTimer.asStateFlow()
+    private var sleepTimerJob: Job? = null
+
     private val controllerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val mediaController = controller ?: return
@@ -231,6 +239,35 @@ class MusicPlayerManager @Inject constructor(
             persistCurrentMedia(mediaItem.mediaId, position)
             // 占位曲目（在线歌还没解析出链接）播不了：自动让路到下一首能播的
             skipUnresolved(mediaController)
+            // 定时关闭「播完当前歌曲」：自动切歌 / 单曲循环的那一下暂停，别让下一首出声
+            if (_sleepTimer.value == SleepTimerState.EndOfTrack &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+            ) {
+                stopPlaybackForSleepTimer(SLEEP_END_OF_TRACK_MESSAGE)
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            // 单曲循环 / 自动连播时 Media3 也会走位置跳变，兜底处理一遍
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
+                _sleepTimer.value == SleepTimerState.EndOfTrack
+            ) {
+                stopPlaybackForSleepTimer(SLEEP_END_OF_TRACK_MESSAGE)
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            // 队列自然播完（STATE_ENDED）播放器已经停了，定时状态跟着收掉
+            if (playbackState == Player.STATE_ENDED &&
+                _sleepTimer.value == SleepTimerState.EndOfTrack
+            ) {
+                cancelSleepTimer()
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -438,8 +475,68 @@ class MusicPlayerManager @Inject constructor(
         withController(::applyPlayMode)
     }
 
+    /**
+     * 定时关闭：从现在起 [durationMs] 后暂停播放。
+     *
+     * 倒计时按真实时间走（中途暂停也照常计时）；到点只 pause，
+     * 不退出 App、不清空队列，醒来点播放可以接着听。
+     */
+    fun setSleepTimer(durationMs: Long) {
+        if (durationMs <= 0L) return
+        sleepTimerJob?.cancel()
+        val deadline = SystemClock.elapsedRealtime() + durationMs
+        _sleepTimer.value = SleepTimerState.Countdown(durationMs, durationMs)
+        sleepTimerJob = scope.launch {
+            while (true) {
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) {
+                    sleepTimerJob = null
+                    _sleepTimer.value = SleepTimerState.Off
+                    withController { it.pause() }
+                    showSleepTimerToast(SLEEP_TIMED_MESSAGE)
+                    break
+                }
+                _sleepTimer.value = SleepTimerState.Countdown(remaining, durationMs)
+                delay(minOf(SLEEP_TICK_MS, remaining))
+            }
+        }
+    }
+
+    /** 定时 [minutes] 分钟后暂停播放（1..720 分钟） */
+    fun setSleepTimerMinutes(minutes: Int) {
+        if (minutes in 1..MAX_SLEEP_MINUTES) setSleepTimer(minutes * 60_000L)
+    }
+
+    /** 播完当前歌曲（含单曲循环的一遍）后暂停播放 */
+    fun setSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimer.value = SleepTimerState.EndOfTrack
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimer.value = SleepTimerState.Off
+    }
+
+    private fun stopPlaybackForSleepTimer(message: String) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimer.value = SleepTimerState.Off
+        withController { it.pause() }
+        showSleepTimerToast(message)
+    }
+
+    private fun showSleepTimerToast(message: String) {
+        runCatching { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
+    }
+
     fun release() {
         progressJob?.cancel()
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimer.value = SleepTimerState.Off
         controller?.removeListener(controllerListener)
         controller?.release()
         controller = null
@@ -671,6 +768,10 @@ class MusicPlayerManager @Inject constructor(
         const val TAG = "MusicPlayerManager"
         const val LARGE_QUEUE_THRESHOLD = 150
         const val PROGRESS_INTERVAL_MS = 500L
+        const val SLEEP_TICK_MS = 500L
+        const val MAX_SLEEP_MINUTES = 720
+        const val SLEEP_TIMED_MESSAGE = "定时关闭：已暂停播放"
+        const val SLEEP_END_OF_TRACK_MESSAGE = "定时关闭：当前歌曲已播完，已暂停播放"
         const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
         const val POSITION_SAVE_INTERVAL_MS = 5_000L
         /** 占位曲解析等待：每秒重查一次的上限（约 30 秒后仍没得播才停） */

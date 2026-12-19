@@ -140,12 +140,15 @@ import com.whale.music.util.CoverPalette
 import com.whale.music.util.CoverResolver
 import com.whale.music.util.DisplayPrefs
 import com.whale.music.player.PlayMode
+import com.whale.music.player.SleepTimerState
+import com.whale.music.player.sleepTimerMenuHint
 import com.whale.music.ui.theme.ProgressActive
 import com.whale.music.ui.theme.ProgressInactive
 import com.whale.music.ui.theme.TextPrimary
 import com.whale.music.ui.components.PressableIconButton
 import com.whale.music.util.InteractiveHighlight
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.sin
@@ -206,6 +209,7 @@ fun PlayerScreen(
     var showAddSheet by remember { mutableStateOf(false) }
     var showLyricSettings by remember { mutableStateOf(false) }
     var showFxSheet by remember { mutableStateOf(false) }
+    var showSleepSheet by remember { mutableStateOf(false) }
     val playlistVm: com.whale.music.ui.playlist.PlaylistViewModel = hiltViewModel()
     var lyrics by remember { mutableStateOf<List<com.whale.music.data.remote.LyricLine>>(emptyList()) }
     LaunchedEffect(currentSong?.id) {
@@ -280,7 +284,7 @@ fun PlayerScreen(
     var lastTouchAt by remember { mutableLongStateOf(0L) }
     val autoHideNow = autoHideOn && (landscape || pagerState.currentPage == 1) &&
         !pagerState.isScrollInProgress &&
-        !showLyricSettings && !showFxSheet && !moreMenu && !showAddSheet
+        !showLyricSettings && !showFxSheet && !moreMenu && !showAddSheet && !showSleepSheet
     LaunchedEffect(autoHideNow) {
         if (!autoHideNow) {
             chromeShown = true
@@ -305,6 +309,10 @@ fun PlayerScreen(
     // 音效面板：开着时返回键先关面板
     BackHandler(enabled = showFxSheet) {
         showFxSheet = false
+    }
+    // 定时关闭面板：开着时返回键先关面板
+    BackHandler(enabled = showSleepSheet) {
+        showSleepSheet = false
     }
 
     Box(
@@ -515,6 +523,8 @@ fun PlayerScreen(
                     PlayerTopActions(
                         onOpenLyricSettings = { showLyricSettings = true },
                         onOpenFx = { showFxSheet = true },
+                        sleepTimer = viewModel.sleepTimer,
+                        onOpenSleepTimer = { showSleepSheet = true },
                         moreMenu = moreMenu,
                         onMoreMenuChange = { moreMenu = it },
                         onAddToPlaylist = { showAddSheet = true },
@@ -700,6 +710,8 @@ fun PlayerScreen(
                     PlayerTopActions(
                         onOpenLyricSettings = { showLyricSettings = true },
                         onOpenFx = { showFxSheet = true },
+                        sleepTimer = viewModel.sleepTimer,
+                        onOpenSleepTimer = { showSleepSheet = true },
                         moreMenu = moreMenu,
                         onMoreMenuChange = { moreMenu = it },
                         onAddToPlaylist = { showAddSheet = true },
@@ -763,6 +775,15 @@ fun PlayerScreen(
             )
         }
 
+        // ── 定时关闭面板（玻璃材质：常用时长 / 播完当前歌曲 / 自定义）──
+        if (showSleepSheet) {
+            SleepTimerSheet(
+                viewModel = viewModel,
+                bgBackdrop = bgBackdrop,
+                onDismiss = { showSleepSheet = false }
+            )
+        }
+
         // ── 加入歌单 ──
         if (showAddSheet) {
             val playing = currentSong
@@ -800,6 +821,8 @@ fun PlayerScreen(
 private fun PlayerTopActions(
     onOpenLyricSettings: () -> Unit,
     onOpenFx: () -> Unit,
+    sleepTimer: StateFlow<SleepTimerState>,
+    onOpenSleepTimer: () -> Unit,
     moreMenu: Boolean,
     onMoreMenuChange: (Boolean) -> Unit,
     onAddToPlaylist: () -> Unit,
@@ -862,12 +885,38 @@ private fun PlayerTopActions(
                 text = { Text("播放队列", fontSize = 13.sp, color = Color.White) },
                 onClick = { onMoreMenuChange(false); onGoQueue() }
             )
+            SleepTimerMenuItem(
+                sleepTimer = sleepTimer,
+                onClick = { onMoreMenuChange(false); onOpenSleepTimer() }
+            )
             DropdownMenuItem(
                 text = { Text("音效均衡", fontSize = 13.sp, color = Color.White) },
                 onClick = { onMoreMenuChange(false); onOpenFx() }
             )
         }
     }
+}
+
+/** 更多菜单里的「定时关闭」：只在菜单展开时订阅倒计时，避免整页每秒重组 */
+@Composable
+private fun SleepTimerMenuItem(
+    sleepTimer: StateFlow<SleepTimerState>,
+    onClick: () -> Unit
+) {
+    val state by sleepTimer.collectAsState()
+    val hint = sleepTimerMenuHint(state)
+    DropdownMenuItem(
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("定时关闭", fontSize = 13.sp, color = Color.White)
+                if (hint.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(hint, fontSize = 11.sp, color = Color(0xFF7DD3FC))
+                }
+            }
+        },
+        onClick = onClick
+    )
 }
 
 /**

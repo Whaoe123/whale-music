@@ -20,6 +20,7 @@ with account sign-in, online search, playlist import and lyrics.
 - Media3 `MediaLibraryService` background playback
 - System media controls for notifications, lock screens, headsets and Bluetooth
 - Sequential, repeat-one and shuffle playback modes
+- Sleep timer: 15 / 30 / 45 / 60 / 90 minutes, stop after the current track, or a custom duration
 - Favorites, queue and playback-position recovery
 - Embedded album artwork with a bundled fallback cover
 

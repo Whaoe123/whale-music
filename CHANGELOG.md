@@ -5,6 +5,10 @@ semantic versioning after its first public release.
 
 ## Unreleased
 
+- 新增「定时关闭」：播放页「更多」→ 定时关闭，可选 15 / 30 / 45 / 60 / 90 分钟、
+  「播完当前歌曲后停止」或 1–720 分钟自定义时长；开启后菜单显示剩余倒计时，面板内可随时取消。
+  到点只暂停播放，不退出 App、不清空队列。
+
 ## 1.16 - 2026-11-18
 
 - 修复「导入歌单只导入前 6 首」：网易云 `/api/v6/playlist/detail` 匿名时 `tracks` 只返回前 6~10 首，

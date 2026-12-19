@@ -13,6 +13,7 @@ import com.whale.music.ncm.NcmLevel
 import com.whale.music.ncm.NcmSession
 import com.whale.music.player.MusicPlayerManager
 import com.whale.music.player.PlayMode
+import com.whale.music.player.SleepTimerState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -190,12 +191,18 @@ class PlayerViewModel @Inject constructor(
     val isFavorite: StateFlow<Boolean> = favoriteState
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    /** 定时关闭状态（倒计时每秒更新，只在订阅方重组） */
+    val sleepTimer: StateFlow<SleepTimerState> = playerManager.sleepTimer
+
     fun connect() = playerManager.connect()
     fun togglePlay() = playerManager.togglePlay()
     fun next() = playerManager.next()
     fun previous() = playerManager.previous()
     fun seekTo(fraction: Float) = playerManager.seekTo(fraction)
     fun togglePlayMode() = playerManager.togglePlayMode()
+    fun setSleepTimerMinutes(minutes: Int) = playerManager.setSleepTimerMinutes(minutes)
+    fun setSleepTimerEndOfTrack() = playerManager.setSleepTimerEndOfTrack()
+    fun cancelSleepTimer() = playerManager.cancelSleepTimer()
 
     /**
      * 爱心：优先**写回网易云红心**（登录后点了就生效，不用再去网易云点）；
