@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -55,6 +56,7 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -707,10 +709,57 @@ fun SettingsScreen(
                 fontSize = 12.sp,
                 lineHeight = 17.sp
             )
+            Spacer(Modifier.height(10.dp))
+            AuthorGitHubLink()
         }
 
         Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+private const val AUTHOR_GITHUB_URL = "https://github.com/Whaoe123"
+
+/** 关于里的作者 GitHub 入口：整行可点，跳系统浏览器打开主页 */
+@Composable
+private fun AuthorGitHubLink() {
+    val uriHandler = LocalUriHandler.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable {
+                runCatching { uriHandler.openUri(AUTHOR_GITHUB_URL) }
+            }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "作者",
+                color = Color.White.copy(alpha = 0.45f),
+                fontSize = 11.sp
+            )
+            Text(
+                "Whaoe123",
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Text(
+            "GitHub 主页",
+            color = Color(0xFF60A5FA),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.width(3.dp))
+        Icon(
+            Icons.Default.OpenInNew,
+            contentDescription = "打开作者 GitHub 主页",
+            tint = Color(0xFF60A5FA),
+            modifier = Modifier.size(14.dp)
+        )
     }
 }
 

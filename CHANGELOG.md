@@ -5,6 +5,7 @@ semantic versioning after its first public release.
 
 ## Unreleased
 
+- 「关于」页新增作者 GitHub 入口，点击整行即可跳到 `github.com/Whaoe123`。
 - 新增**淡入淡出**：播放 / 继续和切歌时音量淡入，暂停（含睡眠定时）时先淡出再暂停；
   通过 MediaSession 播放器包装实现，通知栏、锁屏、耳机操作一致生效，可在设置关闭。
 - 新增**预缓存后续歌曲**：播放时提前把后面 3 首在线歌写进 Media3 播放缓存，
