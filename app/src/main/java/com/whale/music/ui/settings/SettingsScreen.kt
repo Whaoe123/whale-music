@@ -103,7 +103,7 @@ fun SettingsScreen(
     var secUpdate by rememberSaveable { mutableStateOf(false) }
     var secCache by rememberSaveable { mutableStateOf(false) }
     var secAbout by rememberSaveable { mutableStateOf(false) }
-    // 播放音源多选（默认四个全开，顺序固定：网易云 → B站 → 酷我 → lx）
+    // 播放音源多选（默认四个全开；同时取流选最优，顺序只做同音质时的优先）
     var secSource by rememberSaveable { mutableStateOf(false) }
     var secLyric by rememberSaveable { mutableStateOf(false) }
     var secDebug by rememberSaveable { mutableStateOf(false) }
@@ -200,15 +200,15 @@ fun SettingsScreen(
             }
         }
 
-        // ───────── 播放音源（多选，顺序固定：网易云 → B站 → 酷我 → lx） ─────────
+        // ───────── 播放音源（多选；同时取流，按音质选最优） ─────────
         SettingsCard(
             title = "播放音源",
             expanded = secSource,
             onToggle = { secSource = !secSource }
         ) {
             Text(
-                "按从上到下的顺序逐个取流，上一个拿不到才轮到下一个。" +
-                    "只勾一个 = 只用它出声，方便逐个测试；至少要保留一个。",
+                "开启的音源会同时取流，按音质选最优（无损 / Hi-Res > 320k > 更低码率）。" +
+                    "下方顺序只在音质相同时作为优先；只勾一个 = 只用它出声；至少要保留一个。",
                 color = Color.White.copy(alpha = 0.5f),
                 fontSize = 12.sp,
                 lineHeight = 17.sp
@@ -216,9 +216,9 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             val sourceRows = listOf(
                 Triple("ncm", "网易云", "EAPI 直连，会员可拿无损"),
-                Triple("bili", "哔哩哔哩", "搜视频取音频流，最后防线"),
-                Triple("kw", "酷我", "曲库大，最高 320k"),
-                Triple("lx", "lx 脚本", "导入的洛雪自定义音源")
+                Triple("kw", "酷我", "曲库大，优先无损 FLAC，再降 320k"),
+                Triple("lx", "lx 脚本", "导入的洛雪自定义音源"),
+                Triple("bili", "哔哩哔哩", "搜视频取音频流，最后兜底")
             )
             sourceRows.forEachIndexed { i, (id, name, hint) ->
                 if (i > 0) {
@@ -230,7 +230,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    // 优先级序号：显示的就是取流先后
+                    // 序号：同一音质时的优先顺序
                     Text(
                         "${i + 1}",
                         color = Color(0xFF60A5FA),

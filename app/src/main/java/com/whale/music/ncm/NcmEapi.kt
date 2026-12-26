@@ -128,16 +128,30 @@ object NcmEapi {
         ids: List<Long>,
         level: NcmLevel,
         durations: Map<Long, Long> = emptyMap()
-    ): Map<Long, String> = withContext(Dispatchers.IO) {
+    ): Map<Long, String> = playStreams(session, ids, level, durations)
+        .mapValues { it.value.url }
+
+    /**
+     * 与 [playUrls] 相同，但保留接口返回的档位 / 码率 / 容器信息。
+     *
+     * 多音源并行选优需要知道每条流到底是 128k、320k 还是 FLAC，
+     * 只有 URL 没法比较音质。
+     */
+    suspend fun playStreams(
+        session: NcmSession,
+        ids: List<Long>,
+        level: NcmLevel,
+        durations: Map<Long, Long> = emptyMap()
+    ): Map<Long, NcmStream> = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext emptyMap()
-        val out = HashMap<Long, String>()
+        val out = HashMap<Long, NcmStream>()
         var pending = ArrayList<Long>()
         val now = System.currentTimeMillis()
 
         for (id in ids.distinct()) {
             val hit = cache[id]
             if (hit != null && hit.expireAtMs > now && !hit.stream.trial) {
-                out[id] = hit.stream.url
+                out[id] = hit.stream
             } else {
                 pending.add(id)
             }
@@ -151,7 +165,7 @@ object NcmEapi {
                 val got = fetchBatch(session, pending, lv, client, durations)
                 for ((id, s) in got) {
                     if (!s.trial) {
-                        out[id] = s.url
+                        out[id] = s
                         putCache(id, s)
                     } else {
                         Log.i(TAG, "试听片段 id=$id req=${lv.apiValue} got=${s.level.apiValue} 跳过")

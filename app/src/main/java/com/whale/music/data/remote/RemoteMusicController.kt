@@ -4,6 +4,7 @@ import android.util.Log
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.os.SystemClock
 import android.provider.MediaStore
 import com.whale.music.data.local.PlaybackMemory
 import com.whale.music.data.model.QsTrack
@@ -23,7 +24,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.io.File
@@ -33,7 +38,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 在线歌曲统一控制：播放解析（酷我优先，网易兜底互转）、下载入库
+ * 在线歌曲统一控制：多音源并行取流、按音质选优，以及下载入库
  */
 @Singleton
 class RemoteMusicController @Inject constructor(
@@ -47,8 +52,14 @@ class RemoteMusicController @Inject constructor(
     /** 单次播放列表最多解析的曲目数，避免一次点播全列表请求爆炸 */
     private val maxResolve = 300
 
-    /** URL 缓存：同一首歌重复点击秒开 */
-    private val urlCache = ConcurrentHashMap<String, String>()
+    /** 选源结果缓存：同一首歌重复点击秒开（含来源 / 音质信息） */
+    private val resolvedCache = ConcurrentHashMap<String, SourceCandidate>()
+
+    /**
+     * 并行取源时的并发闸门：一首歌会同时打多个音源，批量解析又并发多首，
+     * 不限流容易把平台接口打到风控。
+     */
+    private val sourceLimiter = Semaphore(MAX_CONCURRENT_SOURCE_FETCHES)
 
 
     /** 汽水 → 酷我 的匹配缓存，key 是汽水 trackId */
@@ -83,72 +94,178 @@ class RemoteMusicController @Inject constructor(
     )
 
     /**
-     * 解析单曲直链。
-     * 酷我源直接取；网易源先走网易接口，拿不到则按「歌名+歌手」转酷我解析。
+     * 解析单曲直链：已启用的音源同时去取，按音质选最优。
      */
-    suspend fun resolveUrl(song: RemoteSong): String? = withContext(Dispatchers.IO) {
-        urlCache[song.songId]?.let { return@withContext it }
-        val resolved = resolveUrlUncached(song)
-        if (resolved != null) urlCache[song.songId] = resolved
+    suspend fun resolveUrl(song: RemoteSong): String? = resolveCandidate(song)?.url
+
+    private suspend fun resolveCandidate(song: RemoteSong): SourceCandidate? = withContext(Dispatchers.IO) {
+        resolvedCache[song.songId]?.let { return@withContext it }
+        val resolved = resolveBestCandidate(song)
+        if (resolved != null) resolvedCache[song.songId] = resolved
         resolved
     }
 
     /**
      * 切换音质后立刻清掉已解析地址与 EAPI 缓存。
      *
-     * 不清的话：下一次点播会命中 `urlCache` 里的旧档位地址，
-     * 用户看到「已选无损」但还在播 320k —— 选项就成了空壳。
+     * 不清的话：下一次点播会命中缓存里的旧音源 / 旧音质。
      */
     fun clearResolvedUrls() {
-        urlCache.clear()
+        resolvedCache.clear()
         wyUrlMiss.clear()
         NcmEapi.clearCache()
-        Log.i("RemoteMusicController", "音质已切换，清空地址缓存")
-    }
-
-    private suspend fun resolveUrlUncached(song: RemoteSong): String? {
-        val order = SourcePrefs.order()
-        if (order.isEmpty()) return null // 设置保证至少留一个，这里是兜底
-        val track = toMatchTrack(song)
-        val ownId = sourceIdOf(song)
-        // 按设置的音源顺序逐个试：轮到自己的源就用已知 rid 直连，
-        // 其余源按「歌名 + 歌手」核对后取流（宁可跳过也不播成别的歌）
-        for (src in order) {
-            if (src == ownId) {
-                directUrl(song)?.let { return it }
-            } else {
-                urlViaName(src, track)?.let { return it }
-            }
-        }
-        return null
+        Log.i("RemoteMusicController", "已清空选源结果与音质缓存")
     }
 
     /** RemoteSong.source → SourcePrefs 的音源 id（网易的 "wy" 对应设置里的 "ncm"） */
     private fun sourceIdOf(song: RemoteSong): String =
         if (song.source == "wy") "ncm" else song.source
 
-    /** 自己的源：已知 rid 直连（最可靠），拿不到再按名字在本源重新核对一次 */
-    private suspend fun directUrl(song: RemoteSong): String? {
+    /** 并行选源的内部结果；null 的 candidate 表示该源这次没取到 */
+    private data class SourceOutcome(val candidate: SourceCandidate?)
+
+    /**
+     * 所有已启用音源同时取流，在很短的时间窗内收集结果，然后按音质选最优。
+     *
+     * - 自己的音源用已知 rid 直连；其它源先按「歌名 + 歌手 + 时长」核对再取流；
+     * - 候选按音质排序：Hi-Res > 无损 > 320k > 192k > 128k；
+     * - 同音质时优先自己的直连命中，再按设置里的音源顺序；
+     * - 拿到理论最高档就提前结束，否则最多等 [COMPETE_WINDOW_MS] 就把当前最好的先播上，
+     *   不会因为某个音源卡住而一直不出声。
+     */
+    private suspend fun resolveBestCandidate(song: RemoteSong): SourceCandidate? {
+        val order = SourcePrefs.order()
+        if (order.isEmpty()) return null
         val track = toMatchTrack(song)
-        return when (song.source) {
-            // 自己的脚本取不到流 → 降级逐脚本试（第一个真正出声的算数）
-            "lx" -> lxManager.playUrl(song, lxQuality())
-                ?: lxManager.playViaScripts(track, lxQualityOrNull())
-            "bili" -> BiliSource.playUrl(song.rid)
-            "kw" -> KwSource.playUrl(song.rid)
-                // 这条 rid 失效了 → 按「歌名 + 歌手」在酷我重新核对一条活的
-                ?: matchKw(track)?.rid?.let { KwSource.playUrl(it) }
-            else -> ncmUrlOf(song) // "wy" 及未识别来源都走网易
+        val ownId = sourceIdOf(song)
+        val topPossible = maxPossibleTier(order)
+
+        val results = Channel<SourceOutcome>(Channel.UNLIMITED)
+        val jobs = order.map { src ->
+            scope.launch {
+                val candidate = try {
+                    withTimeoutOrNull(SOURCE_TIMEOUT_MS) {
+                        sourceLimiter.withPermit {
+                            resolveFromSource(src, song, track, ownId)
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("RemoteMusicController", "取流失败 source=$src", e)
+                    null
+                }
+                try {
+                    results.send(SourceOutcome(candidate))
+                } catch (_: Exception) {
+                    // 调用方已经拿到结果并关闭了 channel，或协程被取消
+                }
+            }
         }
+
+        val candidates = ArrayList<SourceCandidate>()
+        val windowEnd = SystemClock.elapsedRealtime() + COMPETE_WINDOW_MS
+        val hardEnd = windowEnd + SOURCE_TIMEOUT_MS + 2_000L
+        var remaining = jobs.size
+        try {
+            while (remaining > 0) {
+                val now = SystemClock.elapsedRealtime()
+                if (now >= hardEnd) break
+                if (now >= windowEnd && candidates.isNotEmpty()) break
+                val waitMs = if (now < windowEnd) {
+                    windowEnd - now
+                } else {
+                    minOf(hardEnd - now, SOURCE_TIMEOUT_MS + 1_000L)
+                }
+                val outcome = withTimeoutOrNull(waitMs) { results.receive() } ?: continue
+                remaining--
+                val candidate = outcome.candidate ?: continue
+                candidates += candidate
+                // 达到理论最高档（无损 / Hi-Res）就提前收工；有损仍等满窗口比码率
+                if (candidate.quality.tier != AudioTier.LOSSY &&
+                    candidate.quality.tier.rank >= topPossible.rank
+                ) break
+            }
+        } finally {
+            jobs.forEach { it.cancel() }
+            results.close()
+        }
+
+        if (candidates.isEmpty()) return null
+        val best = pickBestCandidate(candidates, order)
+        if (best != null) {
+            val summary = candidates.joinToString {
+                "${it.source}:${it.quality.label}${if (it.exactMatch) "*" else ""}"
+            } + " -> ${best.source}:${best.quality.label}"
+            Log.i(
+                "RemoteMusicController",
+                "并行选源 ${song.title.take(24)}: $summary"
+            )
+            com.whale.music.util.PlayerDebugLog.log("Source", "${song.title.take(24)}: $summary")
+        }
+        return best
     }
 
-    /** 指定音源：按「歌名 + 歌手」核对出曲目再取流（跨源兜底用） */
-    private suspend fun urlViaName(src: String, track: QsTrack): String? = when (src) {
-        "ncm" -> matchNcm(track)?.let { ncmUrlOf(it) }
-        "bili" -> matchBili(track)?.let { BiliSource.playUrl(it.rid) }
-        "kw" -> matchKw(track)?.rid?.let { KwSource.playUrl(it) }
-        "lx" -> lxManager.playViaScripts(track, lxQualityOrNull())
-        else -> null
+    /**
+     * 已启用音源理论上能达到的最高档：只用于「拿到这一档就提前结束」。
+     * 宁可保守一点（多等一会儿），也不能提前选一个其实还能再提高的。
+     */
+    private fun maxPossibleTier(order: List<String>): AudioTier {
+        if ("ncm" in order && session.isVip()) return AudioTier.HIRES
+        if ("lx" in order && lxManager.scripts.value.any { it.enabled }) return AudioTier.HIRES
+        if ("kw" in order) return AudioTier.LOSSLESS
+        return AudioTier.LOSSY
+    }
+
+    /** 从单个音源取一条候选流；自己的源直连，其它源按名字核对 */
+    private suspend fun resolveFromSource(
+        src: String,
+        song: RemoteSong,
+        track: QsTrack,
+        ownId: String
+    ): SourceCandidate? {
+        if (src == ownId) {
+            return when (src) {
+                "lx" -> lxManager.playUrlDetailed(song, lxQualityOrNull())?.let {
+                    SourceCandidate(it.url, "lx", qualityFromLx(it.quality), exactMatch = true)
+                } ?: lxManager.playViaScriptsDetailed(track, lxQualityOrNull())?.let {
+                    SourceCandidate(it.url, "lx", qualityFromLx(it.quality), exactMatch = false)
+                }
+                "bili" -> BiliSource.playStream(song.rid)?.let {
+                    SourceCandidate(it.url, "bili", qualityFromBili(it.bandwidthBps), exactMatch = true)
+                }
+                "kw" -> KwSource.playStream(song.rid)?.let {
+                    SourceCandidate(it.url, "kw", qualityFromKuwo(it.format, it.bitrateKbps), exactMatch = true)
+                } ?: matchKw(track)?.let { hit ->
+                    KwSource.playStream(hit.rid)?.let {
+                        SourceCandidate(
+                            it.url,
+                            "kw",
+                            qualityFromKuwo(it.format, it.bitrateKbps),
+                            exactMatch = false
+                        )
+                    }
+                }
+                else -> ncmStreamOf(song)?.let {
+                    SourceCandidate(it.url, "ncm", qualityFromNcm(it.level, it.br, it.type), exactMatch = true)
+                }
+            }
+        }
+        return when (src) {
+            "ncm" -> matchNcm(track)?.let { ncmStreamOf(it) }?.let {
+                SourceCandidate(it.url, "ncm", qualityFromNcm(it.level, it.br, it.type), exactMatch = false)
+            }
+            "bili" -> matchBili(track)?.let { BiliSource.playStream(it.rid) }?.let {
+                SourceCandidate(it.url, "bili", qualityFromBili(it.bandwidthBps), exactMatch = false)
+            }
+            "kw" -> matchKw(track)?.let { KwSource.playStream(it.rid) }?.let {
+                SourceCandidate(it.url, "kw", qualityFromKuwo(it.format, it.bitrateKbps), exactMatch = false)
+            }
+            "lx" -> lxManager.playViaScriptsDetailed(track, lxQualityOrNull())?.let {
+                SourceCandidate(it.url, "lx", qualityFromLx(it.quality), exactMatch = false)
+            }
+            else -> null
+        }
     }
 
     /**
@@ -168,20 +285,20 @@ class RemoteMusicController @Inject constructor(
      * 拿过一次「网易不给链接」的 rid 在 TTL 内直接返回 null，
      * 批量播放时 VIP / 无版权曲不会每批都白打一轮网易接口。
      */
-    private suspend fun ncmUrlOf(song: RemoteSong): String? {
+    private suspend fun ncmStreamOf(song: RemoteSong): NcmStream? {
         if (wyUrlMiss["wy_${song.rid}"] != null) return null
         var cacheableMiss = false
-        val u = try {
+        val stream = try {
             // 带上已知时长：EAPI 会用它识别「接口没标、实际只有 30 秒」的截断试听流
-            val got = NcmApi.playUrls(session, listOf(song.rid), mapOf(song.rid to song.duration))[song.rid]
-                ?.takeIf { it.isNotBlank() }
+            val got = NcmApi.playStreams(session, listOf(song.rid), mapOf(song.rid to song.duration))[song.rid]
+                ?.takeIf { !it.trial && it.url.isNotBlank() }
             // 拿到了语义上的「没链接」才可缓存；异常（超时/风控）不进负缓存
             cacheableMiss = got == null
             got
         } catch (e: Exception) {
             null
         }
-        if (u != null) return u
+        if (stream != null) return stream
         if (cacheableMiss) wyUrlMiss.put("wy_${song.rid}", true, WY_MISS_TTL_MS)
         return null
     }
@@ -544,7 +661,7 @@ class RemoteMusicController @Inject constructor(
      * 曲目 → 网易云曲目（音源顺序里的第一级，按名字核对）。
      *
      * 与 [matchKw] 同一套 [SongMatcher] 打分淘汰规则，只是检索打在网易搜索上；
-     * 结果转成 source="wy" 的 RemoteSong，取流交给 [ncmUrlOf]。
+     * 结果转成 source="wy" 的 RemoteSong，取流交给 [ncmStreamOf]。
      */
     private suspend fun matchNcm(track: QsTrack): RemoteSong? {
         if (ncmMatchCache.size > 600) {
@@ -578,7 +695,7 @@ class RemoteMusicController @Inject constructor(
         return result
     }
 
-    /** 网易搜索结果 → 在线曲目（songId/rid 都是网易 id，取流走 [ncmUrlOf]） */
+    /** 网易搜索结果 → 在线曲目（songId/rid 都是网易 id，取流走 [ncmStreamOf]） */
     private fun com.whale.music.ncm.NcmSongDto.toRemoteSong() = RemoteSong(
         songId = "wy_$id",
         source = "wy",
@@ -625,7 +742,7 @@ class RemoteMusicController @Inject constructor(
             if (bestScore >= BiliMatcher.TRUST_MIN_SCORE) break
         }
 
-        // 只接受"可信"的命中：B 站排在正式音源前面，宁可不播也别抢先播错
+        // 只接受"可信"的命中：B 站已是最后兜底，但宁可不播也别播错
         val result = best?.takeIf { bestScore >= BiliMatcher.TRUST_MIN_SCORE }
         if (result != null) biliMatchCache[track.id] = result else biliMissCache += track.id
         return result
@@ -643,6 +760,15 @@ class RemoteMusicController @Inject constructor(
 
         /** 播放中歌曲的 albumId 标记：B 站兜底（rid 是视频 aid） */
         const val ALBUM_ID_BILI = -4L
+
+        /** 同时等所有启用音源的时间窗；过了这个时间先用当前最好的出声 */
+        private const val COMPETE_WINDOW_MS = 1_800L
+
+        /** 单个音源的最长等待时间；超时就当它这次没结果 */
+        private const val SOURCE_TIMEOUT_MS = 6_000L
+
+        /** 并行取源的并发上限，避免批量解析把平台接口打到风控 */
+        private const val MAX_CONCURRENT_SOURCE_FETCHES = 12
 
         /** 网易取流负缓存 TTL：同一首 10 分钟内不再打网易 */
         private const val WY_MISS_TTL_MS = 10 * 60_000L
@@ -741,7 +867,7 @@ class RemoteMusicController @Inject constructor(
         } catch (e: Exception) {
             resolver.delete(target, null, null)
             // 链接可能已经过期：清掉缓存，下次重试重新解析一条新鲜的
-            urlCache.remove(song.songId)
+            resolvedCache.remove(song.songId)
             val reason = when (e) {
                 is java.io.FileNotFoundException -> "音源拒绝下载（403/404），再点一次重试"
                 else -> e.message ?: "网络异常"

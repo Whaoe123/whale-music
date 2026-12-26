@@ -137,8 +137,26 @@ object KwSource {
 
     // ───────── 播放直链 ─────────
 
-    /** 取播放直链；br 见 BR_320 / BR_FLAC。返回 null 表示拿不到 */
-    fun playUrl(rid: Long, br: String = BR_320): String? {
+    /** 一条酷我音频流：直链 + 服务端实际返回的容器 / 码率（kbps） */
+    data class KwStream(
+        val url: String,
+        val format: String,
+        val bitrateKbps: Int
+    )
+
+    /**
+     * 取本轮可用的最佳直链：优先无损 FLAC，拿不到再降 320k MP3。
+     *
+     * 实测 changenotice 的 `2000kflac` 对匿名请求也会给完整 FLAC 地址，
+     * 但部分歌只有 MP3；所以不能只看接口成功，要按返回的 surl 判断。
+     */
+    fun playStream(rid: Long): KwStream? =
+        fetchStream(rid, BR_FLAC) ?: fetchStream(rid, BR_320)
+
+    /** 取指定档位直链；br 见 BR_320 / BR_FLAC。返回 null 表示拿不到 */
+    fun playUrl(rid: Long, br: String = BR_320): String? = fetchStream(rid, br)?.url
+
+    private fun fetchStream(rid: Long, br: String): KwStream? {
         return try {
             val url = "https://changenotice.kuwo.cn/mobi.s?f=web&user=0" +
                 "&source=kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&type=convert_url_with_sign" +
@@ -147,7 +165,12 @@ object KwSource {
             // 正文里的 & 可能转义成 &amp;
             val surl = data.optString("surl")
                 .replace("&amp;", "&")
-            if (surl.startsWith("http") && !surl.contains("\"None\"")) surl else null
+            if (!surl.startsWith("http") || surl.contains("\"None\"")) return null
+            KwStream(
+                url = surl,
+                format = data.optString("format").ifBlank { if (br == BR_FLAC) "flac" else "mp3" },
+                bitrateKbps = data.optInt("bitrate", if (br == BR_FLAC) 2000 else 320)
+            )
         } catch (e: Exception) {
             null
         }

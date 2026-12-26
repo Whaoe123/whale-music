@@ -501,16 +501,29 @@ object NcmApi {
         session: NcmSession,
         ids: List<Long>,
         durations: Map<Long, Long> = emptyMap()
-    ): Map<Long, String> {
+    ): Map<Long, String> =
+        playStreams(session, ids, durations).mapValues { it.value.url }
+
+    /**
+     * 与 [playUrls] 相同，但保留每条流的档位 / 码率 / 容器信息。
+     * 多音源并行选优时用它比较音质（128k / 320k / FLAC / Hi-Res）。
+     */
+    suspend fun playStreams(
+        session: NcmSession,
+        ids: List<Long>,
+        durations: Map<Long, Long> = emptyMap()
+    ): Map<Long, NcmStream> {
         if (ids.isEmpty()) return emptyMap()
-        val result = mutableMapOf<Long, String>()
+        val result = mutableMapOf<Long, NcmStream>()
 
         // ① EAPI 通道：档位取用户选的；选「自动」才按会员身份推起点
         //    （会员 Hi-Res 起、免费 320k 起），**由上及下逐档降** + PC/Android 双客户端
         val level = session.qualityLevel() ?: NcmEapi.autoLevel(session.isVip())
         try {
-            val eapi = NcmEapi.playUrls(session, ids, level, durations)
-            for ((id, url) in eapi) result[id] = url.replaceFirst("http://", "https://")
+            val eapi = NcmEapi.playStreams(session, ids, level, durations)
+            for ((id, stream) in eapi) {
+                result[id] = stream.copy(url = stream.url.replaceFirst("http://", "https://"))
+            }
         } catch (e: Exception) {
             android.util.Log.w("NcmApi", "EAPI 取流失败，走网页接口兜底", e)
         }
@@ -540,7 +553,13 @@ object NcmApi {
                 // 试听没用，跳过让上层按「歌名+歌手」转酷我拿完整版。
                 val trial = item.optJSONObject("freeTrialInfo")
                 if (trial != null && trial.length() > 0) continue
-                result[item.optLong("id")] = url.replaceFirst("http://", "https://")
+                result[item.optLong("id")] = NcmStream(
+                    url = url.replaceFirst("http://", "https://"),
+                    level = NcmLevel.of(item.optString("level")),
+                    br = item.optInt("br", 0),
+                    type = item.optString("type").ifBlank { "mp3" },
+                    trial = false
+                )
             }
         }
         return result

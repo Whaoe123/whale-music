@@ -292,13 +292,22 @@ object BiliSource {
 
     // ───────── 播放直链 ─────────
 
+    /** 一条 B 站 DASH 音频流：直链 + 码率（bps），用于多音源选优 */
+    data class BiliStream(
+        val url: String,
+        val bandwidthBps: Long
+    )
+
     /**
      * 取音频直链（DASH 里带宽最高的一条）。
      *
      * 只负责拿到 URL；真正拉流时 CDN 会查 UA / Referer（手机 UA 或没 Referer 直接 403），
      * 请求头由播放器的 BiliAwareHttpFactory 按域名补上。
      */
-    fun playUrl(aid: Long): String? {
+    fun playUrl(aid: Long): String? = playStream(aid)?.url
+
+    /** 同 [playUrl]，但把带宽带回来——并行选优需要知道 B 站这条流到底有多少码率 */
+    fun playStream(aid: Long): BiliStream? {
         return try {
             val (bvid, cid) = cidCache[aid] ?: run {
                 val json = httpGet(
@@ -329,7 +338,7 @@ object BiliSource {
                     best = u
                 }
             }
-            best
+            best?.let { BiliStream(it, bestBandwidth.coerceAtLeast(0L)) }
         } catch (e: Exception) {
             null
         }

@@ -6,11 +6,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * 播放取流的音源选择与先后顺序（多选，默认四个全开）。
+ * 播放取流可用的音源（多选，默认四个全开）。
  *
- * [ALL] 的排列就是兜底优先级：网易云 → 哔哩哔哩 → 酷我 → lx 脚本。
- * 设置页勾选/取消（至少保留一个，否则一首歌都出不了声），
- * [RemoteMusicController] 每次取流读 [order] 按顺序逐个试。
+ * 每次播放时已启用的音源会**同时**去取流，再由
+ * [RemoteMusicController] 按音质选最优；[ALL] 只在音质、命中可信度都相同时
+ * 作为优先顺序：网易云 → 酷我 → lx 脚本 → 哔哩哔哩。
+ * 设置页可勾选/取消（至少保留一个，否则一首歌都出不了声）。
  *
  * 只勾一个音源 = 该音源独占出声，方便逐个测试。
  */
@@ -18,8 +19,8 @@ object SourcePrefs {
 
     private const val PREFS = "whale_sources"
 
-    /** 固定优先级顺序（展示顺序 = 兜底顺序），id 与搜索音源 / RemoteSong.source 对齐 */
-    val ALL = listOf("ncm", "bili", "kw", "lx")
+    /** 固定顺序（展示顺序 = 同音质时的优先顺序），id 与搜索音源 / RemoteSong.source 对齐 */
+    val ALL = listOf("ncm", "kw", "lx", "bili")
 
     private lateinit var prefs: SharedPreferences
 

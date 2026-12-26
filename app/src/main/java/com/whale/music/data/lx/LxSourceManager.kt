@@ -446,8 +446,22 @@ class LxSourceManager @Inject constructor(
 
     // ───────── 取流 ─────────
 
+    /** 一条 lx 音频流：直链 + 实际返回成功的档位（128k / 320k / flac / hires） */
+    data class LxStream(
+        val url: String,
+        val quality: String
+    )
+
     /** lx 歌曲 → 播放直链；quality 形如 128k / 320k / flac / hires */
-    suspend fun playUrl(song: RemoteSong, quality: String): String? = withContext(Dispatchers.IO) {
+    suspend fun playUrl(song: RemoteSong, quality: String): String? =
+        playUrlDetailed(song, quality)?.url
+
+    /**
+     * 同 [playUrl]，但把实际取到的档位带回来。
+     *
+     * @param quality null = 自动（从高到低逐档试）；非 null = 首选该档再按脚本降级
+     */
+    suspend fun playUrlDetailed(song: RemoteSong, quality: String?): LxStream? = withContext(Dispatchers.IO) {
         val info = musicInfo[song.songId] ?: return@withContext null
         val scriptId = info.optString("__script")
         val script = scriptOf(scriptId)?.takeIf { it.enabled } ?: return@withContext null
@@ -459,7 +473,8 @@ class LxSourceManager @Inject constructor(
 
         // 质量链：按脚本声明的 qualitys 过滤，取第一个双方都认的档位
         val declared = probe.qualitys[sourceKey].orEmpty()
-        val chain = qualityChain(quality)
+        val wanted = if (quality == null) AUTO_QUALITY_CHAIN else qualityChain(quality)
+        val chain = wanted
             .filter { declared.isEmpty() || it in declared }
             .ifEmpty { listOf(declared.firstOrNull() ?: "128k") }
         for (q in chain) {
@@ -470,7 +485,7 @@ class LxSourceManager @Inject constructor(
                 continue
             }
             val url = parseUrl(res.payload)
-            if (!url.isNullOrBlank()) return@withContext url
+            if (!url.isNullOrBlank()) return@withContext LxStream(url, q)
         }
         null
     }
@@ -483,6 +498,9 @@ class LxSourceManager @Inject constructor(
         "hires" -> listOf("hires", "flac", "flac24bit", "320k")
         else -> listOf("320k", "128k")
     }
+
+    /** 自动档的尝试顺序（由高到低） */
+    private val AUTO_QUALITY_CHAIN = listOf("hires", "flac", "flac24bit", "320k", "192k", "128k")
 
     private fun parseUrl(payload: String): String? {
         runCatching { JSONObject(payload).optString("url") }.getOrNull()
@@ -553,18 +571,15 @@ class LxSourceManager @Inject constructor(
      *   （hires → flac → 320k → 192k → 128k）逐级试，该脚本拿不到才降一档
      */
     suspend fun playViaScripts(track: QsTrack, quality: String?): String? =
+        playViaScriptsDetailed(track, quality)?.url
+
+    /** 同 [playViaScripts]，但返回实际成功的档位，供并行选优比较音质 */
+    suspend fun playViaScriptsDetailed(track: QsTrack, quality: String?): LxStream? =
         withContext(Dispatchers.IO) {
-            val qualities = if (quality == null) {
-                listOf("hires", "flac", "320k", "192k", "128k")
-            } else {
-                listOf(quality)
-            }
             for (script in _scripts.value.filter { it.enabled }) {
                 val hit = pickForScript(script, track) ?: continue
-                for (q in qualities) {
-                    val url = runCatching { playUrl(hit, q) }.getOrNull()
-                    if (!url.isNullOrBlank()) return@withContext url
-                }
+                val stream = runCatching { playUrlDetailed(hit, quality) }.getOrNull()
+                if (stream != null) return@withContext stream
             }
             null
         }

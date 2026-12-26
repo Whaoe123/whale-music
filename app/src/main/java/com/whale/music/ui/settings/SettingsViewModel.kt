@@ -55,7 +55,7 @@ class SettingsViewModel @Inject constructor(
 
     // ───────── 播放音源顺序（多选，默认四个全开） ─────────
 
-    /** 已勾选的音源集合（顺序固定：网易云 → B站 → 酷我 → lx） */
+    /** 已勾选的音源集合（同时取流选优；顺序：网易云 → 酷我 → lx → B站，仅同音质时优先） */
     val sourceEnabled = com.whale.music.data.remote.SourcePrefs.enabled
 
     /**
