@@ -63,6 +63,22 @@ class MusicPlayerManager @Inject constructor(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var progressJob: Job? = null
     private var prefetchJob: Job? = null
+
+    /**
+     * 服务侧真实播放器（仅主线程使用）。
+     *
+     * 歌词元数据和后台补齐的队列项必须直接改在这里，不能走
+     * MediaController.replaceMediaItem：Media3 的 MediaController 会在本地同步替换队列，
+     * 在单曲循环 / 随机播放时把本地“当前项”索引算错，导致歌词、封面在两首歌之间
+     * 来回切换（界面看起来就是高频闪屏）。真实播放器的索引由 MediaSession 正常广播回来。
+     */
+    @Volatile
+    private var servicePlayer: Player? = null
+
+    fun attachServicePlayer(player: Player?) {
+        servicePlayer = player
+    }
+
     private var playlist: List<Song> = emptyList()
     private var songsById: Map<String, Song> = emptyMap()
     private val coverUrls = mutableMapOf<String, String>()
@@ -176,7 +192,10 @@ class MusicPlayerManager @Inject constructor(
             // current == song：重试路径，本地已更新，只补控制器同步
         }
         withController { mediaController ->
-            if (index >= mediaController.mediaItemCount) {
+            // 直接改服务侧播放器：MediaController.replaceMediaItem 在单曲循环/随机
+            // 播放时会算错本地当前索引（备注见 servicePlayer 字段）
+            val target = servicePlayer ?: mediaController
+            if (index >= target.mediaItemCount) {
                 // 大列表（>150 首）的 MediaItem 还在后台铺设：稍后重试同步控制器
                 if (retriesLeft > 0) {
                     scope.launch {
@@ -186,7 +205,7 @@ class MusicPlayerManager @Inject constructor(
                 }
                 return@withController
             }
-            mediaController.replaceMediaItem(index, toMediaItem(song))
+            target.replaceMediaItem(index, toMediaItem(song))
             schedulePrefetch(mediaController)
         }
     }
@@ -406,9 +425,11 @@ class MusicPlayerManager @Inject constructor(
         songsById = songsById - key
         coverUrls.remove(key)
         withController { player ->
-            for (i in 0 until player.mediaItemCount) {
-                if (player.getMediaItemAt(i).mediaId == key) {
-                    player.removeMediaItem(i)
+            // 同理：移除当前项也走服务侧播放器，避免控制器本地索引错位
+            val target = servicePlayer ?: player
+            for (i in 0 until target.mediaItemCount) {
+                if (target.getMediaItemAt(i).mediaId == key) {
+                    target.removeMediaItem(i)
                     break
                 }
             }
@@ -654,7 +675,7 @@ class MusicPlayerManager @Inject constructor(
         if (kotlin.math.abs(safePosition - lastPersistedPosition) >= POSITION_SAVE_INTERVAL_MS) {
             persistPosition(safePosition)
         }
-        updateNowPlayingLyric(player, safePosition)
+        updateNowPlayingLyric()
     }
 
     /**
@@ -663,9 +684,16 @@ class MusicPlayerManager @Inject constructor(
      *
      * 只在换行时 replaceMediaItem（约 3~5 秒一次）；subtitle 变化会触发
      * 元数据事件 → 通知自动重建，不需要动播放状态。
+     *
+     * 必须直接改 [servicePlayer]，而不是通过 MediaController.replaceMediaItem：
+     * Media3 的 MediaController 会同步改本地队列副本，在单曲循环 / 随机播放时把
+     * 本地“当前项”索引算错，歌词、封面就在两首歌之间高频来回跳，界面表现为闪屏。
      */
-    private fun updateNowPlayingLyric(player: Player, positionMs: Long) {
-        val item = player.currentMediaItem ?: return
+    private fun updateNowPlayingLyric() {
+        val target = servicePlayer ?: return
+        if (Looper.myLooper() != Looper.getMainLooper()) return
+        val item = target.currentMediaItem ?: return
+        val positionMs = target.currentPosition.coerceAtLeast(0L)
         val text = if (lyricLines.isEmpty()) {
             ""
         } else {
@@ -686,21 +714,22 @@ class MusicPlayerManager @Inject constructor(
             lastPushedLyric = text
             return
         }
-        val song = playlist.getOrNull(player.currentMediaItemIndex)
+        val index = target.currentMediaItemIndex
+        val song = playlist.getOrNull(index)
         if (song == null) {
             // playlist 没对上 = 歌词永远推不进去，这是重点嫌疑，必须留痕
             com.whale.music.util.PlayerDebugLog.log(
                 "Notify",
-                "ABORT playlist-miss idx=${player.currentMediaItemIndex} " +
+                "ABORT playlist-miss idx=$index " +
                     "size=${playlist.size} lines=${lyricLines.size}"
             )
             return
         }
         com.whale.music.util.PlayerDebugLog.log(
-            "Notify", "push #${player.currentMediaItemIndex} pos=$positionMs \"${text.take(24)}\""
+            "Notify", "push #$index pos=$positionMs \"${text.take(24)}\""
         )
-        player.replaceMediaItem(
-            player.currentMediaItemIndex,
+        target.replaceMediaItem(
+            index,
             item.buildUpon()
                 .setMediaMetadata(mediaMetadataFor(song, text.ifEmpty { null }))
                 .build()

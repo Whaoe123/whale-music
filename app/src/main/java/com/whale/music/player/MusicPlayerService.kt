@@ -54,6 +54,9 @@ class MusicPlayerService : MediaLibraryService() {
     @Inject
     lateinit var repository: MusicRepository
 
+    @Inject
+    lateinit var playerManager: MusicPlayerManager
+
     private var mediaSession: MediaLibrarySession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -187,6 +190,9 @@ class MusicPlayerService : MediaLibraryService() {
             setHandleAudioBecomingNoisy(true)
         }
         exoPlayer = player
+        // 让管理器可以直接改“真实播放器”的队列项 / 歌词元数据，避开
+        // MediaController.replaceMediaItem 在循环/随机模式下的本地索引 bug。
+        playerManager.attachServicePlayer(player)
         player.addListener(transitionListener)
         val fadingPlayer = FadePlayer(player, mainScope)
         fadePlayer = fadingPlayer
@@ -213,6 +219,7 @@ class MusicPlayerService : MediaLibraryService() {
     override fun onDestroy() {
         mediaSession?.release()
         mediaSession = null
+        playerManager.attachServicePlayer(null)
         // 先停掉淡入淡出协程，避免它在播放器 release 之后还去改音量
         mainScope.cancel()
         exoPlayer?.removeListener(transitionListener)
