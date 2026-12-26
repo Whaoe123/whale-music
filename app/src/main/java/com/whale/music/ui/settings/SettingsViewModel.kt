@@ -8,6 +8,9 @@ import com.whale.music.data.lx.LxSourceManager
 import com.whale.music.data.remote.KwSource
 import com.whale.music.data.remote.LyricSource
 import com.whale.music.data.remote.RemoteMusicController
+import com.whale.music.player.AudioPrefetcher
+import com.whale.music.player.MusicPlayerManager
+import com.whale.music.player.PlaybackPrefs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -23,7 +26,8 @@ import javax.inject.Inject
 class SettingsViewModel @Inject constructor(
     private val memory: PlaybackMemory,
     private val controller: RemoteMusicController,
-    private val lxManager: LxSourceManager
+    private val lxManager: LxSourceManager,
+    private val playerManager: MusicPlayerManager
 ) : ViewModel() {
 
     /** 已导入的 lx 音源脚本（实时流） */
@@ -33,6 +37,21 @@ class SettingsViewModel @Inject constructor(
 
     fun setAutoplayEnabled(enabled: Boolean) {
         memory.autoplayEnabled = enabled
+    }
+
+    // ───────── 播放体验：淡入淡出 + 预缓存后续歌曲 ─────────
+
+    val fadeEnabled = PlaybackPrefs.fadeEnabled
+    val prefetchEnabled = PlaybackPrefs.prefetchEnabled
+
+    fun setFadeEnabled(enabled: Boolean) {
+        PlaybackPrefs.setFadeEnabled(enabled)
+    }
+
+    fun setPrefetchEnabled(enabled: Boolean) {
+        PlaybackPrefs.setPrefetchEnabled(enabled)
+        if (enabled) playerManager.refreshPrefetch()
+        else AudioPrefetcher.clear()
     }
 
     /** 导入 lx 脚本（本地文件）；返回 null = 成功，否则是给用户看的原因 */

@@ -25,6 +25,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -54,6 +58,13 @@ class RemoteMusicController @Inject constructor(
 
     /** 选源结果缓存：同一首歌重复点击秒开（含来源 / 音质信息） */
     private val resolvedCache = ConcurrentHashMap<String, SourceCandidate>()
+
+    /**
+     * songId（如 wy_123）→ 实际选中的音源 / 音质，播放页据此显示当前音质。
+     * 只在内存里，进程重启后随下一次解析重建。
+     */
+    private val _qualityInfo = MutableStateFlow<Map<String, PlaybackQualityInfo>>(emptyMap())
+    internal val qualityInfo: StateFlow<Map<String, PlaybackQualityInfo>> = _qualityInfo.asStateFlow()
 
     /**
      * 并行取源时的并发闸门：一首歌会同时打多个音源，批量解析又并发多首，
@@ -99,10 +110,28 @@ class RemoteMusicController @Inject constructor(
     suspend fun resolveUrl(song: RemoteSong): String? = resolveCandidate(song)?.url
 
     private suspend fun resolveCandidate(song: RemoteSong): SourceCandidate? = withContext(Dispatchers.IO) {
-        resolvedCache[song.songId]?.let { return@withContext it }
+        resolvedCache[song.songId]?.let {
+            publishQuality(song.songId, it)
+            return@withContext it
+        }
         val resolved = resolveBestCandidate(song)
-        if (resolved != null) resolvedCache[song.songId] = resolved
+        if (resolved != null) {
+            resolvedCache[song.songId] = resolved
+            publishQuality(song.songId, resolved)
+        }
         resolved
+    }
+
+    private fun publishQuality(songId: String, candidate: SourceCandidate) {
+        _qualityInfo.update { current ->
+            current + (
+                songId to PlaybackQualityInfo(
+                    source = candidate.source,
+                    sourceLabel = sourceDisplayName(candidate.source),
+                    qualityLabel = candidate.quality.label
+                )
+            )
+        }
     }
 
     /**

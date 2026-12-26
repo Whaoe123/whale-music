@@ -6,6 +6,7 @@ import com.whale.music.data.dao.RemoteSongDao
 import com.whale.music.data.model.RemoteSong
 import com.whale.music.data.model.Song
 import com.whale.music.data.remote.RemoteMusicController
+import com.whale.music.data.remote.PlaybackQualityInfo
 import com.whale.music.data.repository.MusicRepository
 import com.whale.music.data.sync.LikedCatalog
 import com.whale.music.data.sync.SongKey
@@ -190,6 +191,27 @@ class PlayerViewModel @Inject constructor(
     val playMode: StateFlow<PlayMode> = playerManager.playMode
     val isFavorite: StateFlow<Boolean> = favoriteState
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /** 当前在线歌曲实际选中的来源与音质（本地歌曲为 null） */
+    internal val currentQuality: StateFlow<PlaybackQualityInfo?> = combine(
+        playerManager.currentSong,
+        remoteController.qualityInfo
+    ) { song, info ->
+        song?.let { s -> remoteKeyOf(s)?.let(info::get) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** 当前播放的本地 Song 反查在线曲目 songId（如 wy_123） */
+    private fun remoteKeyOf(song: Song): String? {
+        // 只有走网络 URL 的才是远程曲目；本地文件的 albumId 偶尔也可能为负
+        if (!song.uri.startsWith("http://") && !song.uri.startsWith("https://")) return null
+        return when (song.albumId) {
+            REMOTE_ALBUM_ID -> "kw_${song.id}"
+            REMOTE_WY_ALBUM_ID -> "wy_${song.id}"
+            REMOTE_LX_ALBUM_ID -> "lx_${song.id}"
+            REMOTE_BILI_ALBUM_ID -> "bili_${song.id}"
+            else -> null
+        }
+    }
 
     /** 定时关闭状态（倒计时每秒更新，只在订阅方重组） */
     val sleepTimer: StateFlow<SleepTimerState> = playerManager.sleepTimer

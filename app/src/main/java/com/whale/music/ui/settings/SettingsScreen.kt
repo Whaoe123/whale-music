@@ -90,6 +90,9 @@ fun SettingsScreen(
     // 底部导航栏 / 播放页开关（默认开启）
     val navBarEnabled by viewModel.navBarEnabled.collectAsState()
     val playerPageEnabled by viewModel.playerPageEnabled.collectAsState()
+    // 播放体验（淡入淡出 / 预缓存后续歌曲）
+    val fadeEnabled by viewModel.fadeEnabled.collectAsState()
+    val prefetchEnabled by viewModel.prefetchEnabled.collectAsState()
     // 新版背景渲染（多光源 + 光晕 + 噪点）开关
     val stageBackgroundEnabled by viewModel.stageBackground.collectAsState()
     // 进度条流光风格 id（off / mach_cone / starlight / plasma）
@@ -191,6 +194,56 @@ fun SettingsScreen(
                         autoplay = it
                         viewModel.setAutoplayEnabled(it)
                     },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = Color(0xFF60A5FA),
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                        uncheckedThumbColor = Color.White.copy(alpha = 0.7f)
+                    )
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            SettingsDivider()
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("淡入淡出", color = Color.White, fontSize = 15.sp)
+                    Text(
+                        "播放、继续和切歌时淡入音量，暂停时淡出；关闭则立即切换",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = fadeEnabled,
+                    onCheckedChange = { viewModel.setFadeEnabled(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = Color(0xFF60A5FA),
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                        uncheckedThumbColor = Color.White.copy(alpha = 0.7f)
+                    )
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            SettingsDivider()
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("预缓存后续歌曲", color = Color.White, fontSize = 15.sp)
+                    Text(
+                        "播放时提前缓存后面 3 首在线歌，切歌不用临时等待；会额外消耗流量",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = prefetchEnabled,
+                    onCheckedChange = { viewModel.setPrefetchEnabled(it) },
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = Color(0xFF60A5FA),
                         uncheckedTrackColor = Color.White.copy(alpha = 0.18f),

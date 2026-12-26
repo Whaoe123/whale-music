@@ -51,6 +51,18 @@ class StreamQualityTest {
     }
 
     @Test
+    fun qualityDisplayUsesActualSourceAndTier() {
+        val info = PlaybackQualityInfo(
+            source = "kw",
+            sourceLabel = sourceDisplayName("kw"),
+            qualityLabel = "无损"
+        )
+        assertEquals("酷我 · 无损", info.display)
+        assertEquals("网易云", sourceDisplayName("ncm"))
+        assertEquals("B站", sourceDisplayName("bili"))
+    }
+
+    @Test
     fun pickBestPrefersHigherQualityOverSourceOrder() {
         val ncm320 = SourceCandidate(
             url = "https://ncm.example/a",

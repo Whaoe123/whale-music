@@ -62,6 +62,7 @@ class MusicPlayerManager @Inject constructor(
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var progressJob: Job? = null
+    private var prefetchJob: Job? = null
     private var playlist: List<Song> = emptyList()
     private var songsById: Map<String, Song> = emptyMap()
     private val coverUrls = mutableMapOf<String, String>()
@@ -186,6 +187,7 @@ class MusicPlayerManager @Inject constructor(
                 return@withController
             }
             mediaController.replaceMediaItem(index, toMediaItem(song))
+            schedulePrefetch(mediaController)
         }
     }
 
@@ -246,6 +248,7 @@ class MusicPlayerManager @Inject constructor(
             ) {
                 stopPlaybackForSleepTimer(SLEEP_END_OF_TRACK_MESSAGE)
             }
+            schedulePrefetch(mediaController)
         }
 
         override fun onPositionDiscontinuity(
@@ -282,6 +285,9 @@ class MusicPlayerManager @Inject constructor(
             val mediaController = controller ?: return
             if (mediaController.isConnected && !isPlaying && mediaController.mediaItemCount > 0) {
                 persistPosition(mediaController.currentPosition.coerceAtLeast(0L))
+            } else if (mediaController.isConnected && isPlaying) {
+                // 缓冲结束、真正开始出声后再启动预缓存，别和当前歌抢带宽
+                schedulePrefetch(mediaController)
             }
         }
 
@@ -352,6 +358,7 @@ class MusicPlayerManager @Inject constructor(
                 applyPlayMode(mediaController)
                 mediaController.prepare()
                 mediaController.play()
+                schedulePrefetch(mediaController)
             }
         } else {
             // 大列表：MediaItem 构建与持久化移到后台，避免主线程卡顿导致点歌迟钝
@@ -365,6 +372,7 @@ class MusicPlayerManager @Inject constructor(
                     applyPlayMode(mediaController)
                     mediaController.prepare()
                     mediaController.play()
+                    schedulePrefetch(mediaController)
                 }
             }
         }
@@ -386,6 +394,7 @@ class MusicPlayerManager @Inject constructor(
         withController { mediaController ->
             mediaController.addMediaItems(fresh.map(::toMediaItem))
             applyPlayMode(mediaController)
+            schedulePrefetch(mediaController)
         }
     }
 
@@ -403,6 +412,7 @@ class MusicPlayerManager @Inject constructor(
                     break
                 }
             }
+            schedulePrefetch(player)
         }
     }
 
@@ -467,6 +477,49 @@ class MusicPlayerManager @Inject constructor(
     /** 跳到队列第 index 首 */
     fun playAt(index: Int) = withController { player ->
         if (index in playlist.indices) player.seekToDefaultPosition(index)
+    }
+
+    /** 在设置里开启「预缓存后续歌曲」后，立刻按当前队列补一次预缓存 */
+    fun refreshPrefetch() = withController(::schedulePrefetch)
+
+    /**
+     * 刷新后续歌曲的预缓存。
+     *
+     * 稍作防抖：批量解析时队列占位会被一首首替换，立刻重启预缓存会反复打断下载。
+     * 真正开始下载后，预缓存器自己会按顺序把后面几首写进播放缓存。
+     */
+    private fun schedulePrefetch(mediaController: MediaController) {
+        prefetchJob?.cancel()
+        if (!PlaybackPrefs.prefetchEnabled.value) {
+            AudioPrefetcher.clear()
+            return
+        }
+        prefetchJob = scope.launch {
+            delay(PREFETCH_DEBOUNCE_MS)
+            if (!PlaybackPrefs.prefetchEnabled.value) {
+                AudioPrefetcher.clear()
+                return@launch
+            }
+            if (!mediaController.isConnected || mediaController.mediaItemCount == 0) return@launch
+            // 用户已暂停就不新开下载；下次真正开始播放时 onIsPlayingChanged 会再调度
+            if (!mediaController.playWhenReady) return@launch
+            val current = mediaController.currentMediaItemIndex
+            if (current !in playlist.indices) return@launch
+            val indices = LinkedHashSet<Int>()
+            // 随机模式下正的下一首不是下标 +1，先用播放器给出的下一首
+            val next = mediaController.nextMediaItemIndex
+            if (next in playlist.indices && next != current) indices += next
+            var i = current + 1
+            while (i < playlist.size && indices.size < PlaybackPrefs.PREFETCH_COUNT) {
+                indices += i
+                i++
+            }
+            val urls = indices.mapNotNull { idx ->
+                playlist.getOrNull(idx)?.uri?.takeIf { it.startsWith("http") }
+            }.distinct()
+            if (urls.isEmpty()) AudioPrefetcher.clear()
+            else AudioPrefetcher.prefetch(context, urls)
+        }
     }
 
     fun togglePlayMode() {
@@ -534,6 +587,8 @@ class MusicPlayerManager @Inject constructor(
 
     fun release() {
         progressJob?.cancel()
+        prefetchJob?.cancel()
+        AudioPrefetcher.clear()
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         _sleepTimer.value = SleepTimerState.Off
@@ -727,6 +782,7 @@ class MusicPlayerManager @Inject constructor(
         applyPlayMode(mediaController)
         mediaController.prepare()
         syncState(mediaController)
+        schedulePrefetch(mediaController)
     }
 
     private fun persistQueue(songs: List<Song>, currentIndex: Int, position: Long) {
@@ -768,6 +824,7 @@ class MusicPlayerManager @Inject constructor(
         const val TAG = "MusicPlayerManager"
         const val LARGE_QUEUE_THRESHOLD = 150
         const val PROGRESS_INTERVAL_MS = 500L
+        const val PREFETCH_DEBOUNCE_MS = 350L
         const val SLEEP_TICK_MS = 500L
         const val MAX_SLEEP_MINUTES = 720
         const val SLEEP_TIMED_MESSAGE = "定时关闭：已暂停播放"

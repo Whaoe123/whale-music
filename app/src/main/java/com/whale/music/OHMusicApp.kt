@@ -28,7 +28,9 @@ class OHMusicApp : Application() {
         LyricPrefs.init(this)
         // 音效（EQ 预设/增益）与频谱可视化开关：恢复后推到 EqBus 供音频线程读取
         FxPrefs.init(this)
-        // 播放音源选择与兜底顺序（网易云 → B站 → 酷我 → lx）
+        // 播放体验偏好：淡入淡出与下一首预缓存
+        com.whale.music.player.PlaybackPrefs.init(this)
+        // 播放音源选择（同时取流选最优；同音质时按 网易云 → 酷我 → lx → B站）
         SourcePrefs.init(this)
     }
 }

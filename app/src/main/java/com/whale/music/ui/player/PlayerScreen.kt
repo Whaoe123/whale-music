@@ -136,6 +136,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import com.whale.music.ui.lyrics.LyricsPage
 import com.whale.music.data.model.Song
+import com.whale.music.data.remote.PlaybackQualityInfo
 import com.whale.music.util.CoverPalette
 import com.whale.music.util.CoverResolver
 import com.whale.music.util.DisplayPrefs
@@ -172,6 +173,7 @@ fun PlayerScreen(
     val bgBackdrop = rememberLayerBackdrop()
     val backdrop = rememberLayerBackdrop()
     val currentSong by viewModel.currentSong.collectAsState()
+    val audioQuality by viewModel.currentQuality.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val playMode by viewModel.playMode.collectAsState()
     val isFavorite by viewModel.isFavorite.collectAsState()
@@ -675,7 +677,11 @@ fun PlayerScreen(
                 ) {
                     Column {
                         // 歌曲信息：标题跑马灯 + 「歌手 · 专辑 · 来源」副行
-                        SongTextBlock(songNow, Modifier.fillMaxWidth())
+                        SongTextBlock(
+                            songNow = songNow,
+                            modifier = Modifier.fillMaxWidth(),
+                            audioQuality = audioQuality
+                        )
 
                         Spacer(modifier = Modifier.height(18.dp))
                     }
@@ -934,17 +940,9 @@ private fun LandscapeDock(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val quality by viewModel.qualityLevelFlow.collectAsState()
+    val audioQuality by viewModel.currentQuality.collectAsState()
     val isFavorite by viewModel.isFavorite.collectAsState()
     val playMode by viewModel.playMode.collectAsState()
-    val qualityText = when (quality) {
-        null -> "自动"
-        com.whale.music.ncm.NcmLevel.STANDARD -> "标准"
-        com.whale.music.ncm.NcmLevel.HIGHER -> "较高"
-        com.whale.music.ncm.NcmLevel.EXHIGH -> "极高"
-        com.whale.music.ncm.NcmLevel.LOSSLESS -> "无损"
-        com.whale.music.ncm.NcmLevel.HIRES -> "Hi-Res"
-    }
     val srcLabel = when {
         songNow == null -> null
         songNow.albumId == PlayerViewModel.REMOTE_WY_ALBUM_ID -> "网易云"
@@ -953,6 +951,8 @@ private fun LandscapeDock(
         songNow.albumId < 0L -> "酷我"
         else -> "本地"
     }
+    // 在线歌显示实际选中的来源 + 音质；本地歌 / 还在解析时显示原来的来源
+    val qualityText = audioQuality?.display ?: srcLabel.orEmpty()
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -995,8 +995,7 @@ private fun LandscapeDock(
                 Text(
                     text = listOfNotNull(
                         songNow?.artist?.takeIf { it.isNotBlank() },
-                        songNow?.album?.takeIf { it.isNotBlank() },
-                        srcLabel
+                        songNow?.album?.takeIf { it.isNotBlank() }
                     ).joinToString("  ·  "),
                     fontSize = 12.sp,
                     color = Color.White.copy(alpha = 0.55f),
@@ -1114,7 +1113,8 @@ private fun LyricDecorLayer(
 private fun SongTextBlock(
     songNow: Song?,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    audioQuality: PlaybackQualityInfo? = null
 ) {
     Column(modifier = modifier, horizontalAlignment = Alignment.Start) {
         Text(
@@ -1125,7 +1125,7 @@ private fun SongTextBlock(
             modifier = Modifier.basicMarquee()
         )
         Spacer(modifier = Modifier.height(if (compact) 3.dp else 5.dp))
-        val srcLabel = when {
+        val metadataSrcLabel = when {
             songNow == null -> null
             songNow.albumId == PlayerViewModel.REMOTE_WY_ALBUM_ID -> "网易云"
             songNow.albumId == PlayerViewModel.REMOTE_LX_ALBUM_ID -> "lx 音源"
@@ -1133,6 +1133,8 @@ private fun SongTextBlock(
             songNow.albumId < 0L -> "酷我"
             else -> "本地"
         }
+        // 在线歌优先显示“实际音源 · 音质”，例如「酷我 · 无损」
+        val srcLabel = audioQuality?.display ?: metadataSrcLabel
         // 来源放最前（正常配色，不特殊标蓝）；歌手/专辑再长也不会把它挤出屏幕
         val subtitle = buildAnnotatedString {
             if (srcLabel != null) {
@@ -1148,7 +1150,7 @@ private fun SongTextBlock(
             }
         }
         Text(
-            text = if (subtitle.isEmpty()) AnnotatedString("左右滑到「Whale-汽水」挑一首") else subtitle,
+            text = if (subtitle.isEmpty()) AnnotatedString("左右滑到「发现」挑一首") else subtitle,
             fontSize = 14.sp, color = Color.White.copy(alpha = 0.62f),
             maxLines = 1, overflow = TextOverflow.Ellipsis
         )

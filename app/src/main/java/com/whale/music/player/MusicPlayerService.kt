@@ -8,6 +8,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -55,6 +56,26 @@ class MusicPlayerService : MediaLibraryService() {
 
     private var mediaSession: MediaLibrarySession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var exoPlayer: ExoPlayer? = null
+    private var fadePlayer: FadePlayer? = null
+
+    /**
+     * 自动连播 / 手动切歌时让新歌淡入。
+     * 播放 / 暂停由 [FadePlayer] 拦截 MediaSession 命令处理；切歌没有对应的命令拦截点，
+     * 只能在媒体项真正切换后补一次淡入。
+     */
+    private val transitionListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+            ) {
+                fadePlayer?.onTrackChanged()
+            }
+        }
+    }
+
     private val libraryRootItem: MediaItem by lazy {
         MediaItem.Builder()
             .setMediaId(ROOT_ID)
@@ -165,6 +186,10 @@ class MusicPlayerService : MediaLibraryService() {
             )
             setHandleAudioBecomingNoisy(true)
         }
+        exoPlayer = player
+        player.addListener(transitionListener)
+        val fadingPlayer = FadePlayer(player, mainScope)
+        fadePlayer = fadingPlayer
 
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -175,7 +200,7 @@ class MusicPlayerService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        mediaSession = MediaLibrarySession.Builder(this, player, libraryCallback)
+        mediaSession = MediaLibrarySession.Builder(this, fadingPlayer, libraryCallback)
             .setBitmapLoader(FallbackBitmapLoader(this))
             .setSessionActivity(sessionActivity)
             .build()
@@ -186,11 +211,14 @@ class MusicPlayerService : MediaLibraryService() {
     ): MediaLibrarySession? = mediaSession
 
     override fun onDestroy() {
-        mediaSession?.run {
-            player.release()
-            release()
-        }
+        mediaSession?.release()
         mediaSession = null
+        // 先停掉淡入淡出协程，避免它在播放器 release 之后还去改音量
+        mainScope.cancel()
+        exoPlayer?.removeListener(transitionListener)
+        exoPlayer?.release()
+        exoPlayer = null
+        fadePlayer = null
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -229,7 +257,7 @@ private class SinkRenderersFactory(
  * 只对 bilibili 域注入桌面 UA + Referer；本地文件与其它音源的请求头保持原样。
  */
 @OptIn(UnstableApi::class)
-private class BiliAwareHttpFactory : DataSource.Factory {
+internal class BiliAwareHttpFactory : DataSource.Factory {
 
     private val delegate = DefaultHttpDataSource.Factory()
 

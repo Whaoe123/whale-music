@@ -44,6 +44,23 @@ internal data class SourceCandidate(
     val exactMatch: Boolean
 )
 
+/** 实际在播的在线音源 / 音质，给播放页展示用（示例：酷我 · 无损） */
+internal data class PlaybackQualityInfo(
+    val source: String,
+    val sourceLabel: String,
+    val qualityLabel: String
+) {
+    val display: String get() = "$sourceLabel · $qualityLabel"
+}
+
+internal fun sourceDisplayName(source: String): String = when (source) {
+    "ncm" -> "网易云"
+    "kw" -> "酷我"
+    "lx" -> "lx 音源"
+    "bili" -> "B站"
+    else -> source
+}
+
 internal fun qualityFromNcm(level: NcmLevel, br: Int, type: String): AudioQuality {
     val container = type.lowercase()
     val lossless = container.contains("flac") ||
