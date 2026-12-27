@@ -6,7 +6,6 @@ import com.whale.music.data.local.PlaybackMemory
 import com.whale.music.data.model.QsTrack
 import com.whale.music.data.remote.KwSource
 import com.whale.music.data.remote.RemoteMusicController
-import com.whale.music.data.sync.NcmLikedSync
 import com.whale.music.data.sync.SongKey
 import com.whale.music.ncm.NcmApi
 import com.whale.music.ncm.NcmSession
@@ -37,8 +36,7 @@ class StartupViewModel @Inject constructor(
     private val controller: RemoteMusicController,
     private val playerManager: MusicPlayerManager,
     private val memory: PlaybackMemory,
-    private val ncmSession: NcmSession,
-    private val ncmLikedSync: NcmLikedSync
+    private val ncmSession: NcmSession
 ) : ViewModel() {
 
     private var started = false
@@ -46,12 +44,6 @@ class StartupViewModel @Inject constructor(
     fun maybeAutoPlay() {
         if (started) return
         started = true
-        // 已登录则顺便同步一次网易云收藏（独立于自动播放开关，静默执行）
-        if (ncmSession.hasCookies() && ncmLikedSync.lastSyncMs == 0L) {
-            viewModelScope.launch {
-                runCatching { ncmLikedSync.sync() }
-            }
-        }
         if (!memory.autoplayEnabled) return
         // 上次启动崩溃过：这次先不放，让 App 稳稳打开，用户可以手动点播
         if (CrashGuard.skipAutoplayOnce) return

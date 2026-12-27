@@ -709,6 +709,19 @@ object NcmApi {
         return json.optInt("code") == 200
     }
 
+    /**
+     * 听歌打卡：把歌曲和实际播放秒数写进网易云（最近播放 / 听歌排行）。
+     *
+     * 走 clientlog EAPI，而不是已经被网易云静默丢弃的旧 weapi `/api/feedback/weblog`。
+     * 必须已登录；返回两次上报是否都成功。
+     */
+    suspend fun scrobble(
+        session: NcmSession,
+        songId: Long,
+        playedSeconds: Int,
+        sourceId: Long = 0L
+    ): Boolean = NcmEapi.scrobble(session, songId, playedSeconds, sourceId)
+
     // ───────── 解析 ─────────
 
     /** 兼容 v1（artists/album/dt）与新版（ar/al）字段 */

@@ -59,6 +59,7 @@ import androidx.core.view.WindowCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.whale.music.data.sync.NcmLikedSync
 import com.whale.music.ui.StartupViewModel
 import com.whale.music.ui.components.SimpleBottomTabs
 import com.whale.music.ui.discover.DiscoverScreen
@@ -78,9 +79,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject
+    lateinit var ncmLikedSync: NcmLikedSync
 
     private val hasAudioPermission = MutableStateFlow(false)
 
@@ -414,6 +419,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hasAudioPermission.value = checkAudioPermission()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 冷启动、切回前台都尝试一次（内部按 5 分钟 / 失败 1 分钟节流）。
+        // 不再只在 StartupViewModel 里用进程内标记判断一次，避免后台回来永远不刷新。
+        ncmLikedSync.requestAutoSync()
     }
 
     private fun requestAudioPermission() {

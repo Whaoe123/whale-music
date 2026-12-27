@@ -8,7 +8,9 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -70,6 +72,7 @@ object NcmEapi {
     private const val TAG = "NcmEapi"
 
     private const val EAPI_BASE = "https://interface3.music.163.com"
+    private const val CLIENTLOG_BASE = "https://clientlog.music.163.com"
     private const val EAPI_KEY = "e82ckenh8dichen8"
 
     private const val TIMEOUT = 12_000
@@ -89,6 +92,15 @@ object NcmEapi {
     private const val ANDROID_UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/120.0.0.0 Mobile Safari/537.36"
+    private const val OSX_UA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/124.0.0.0 Safari/537.36"
+    private const val WEBLOG_PATH = "/api/feedback/weblog"
+
+    /** clientlog 上报用桌面端设备号；参考实现每个进程生成一次即可。 */
+    private val clientLogDeviceId: String by lazy {
+        UUID.randomUUID().toString().replace("-", "").uppercase()
+    }
 
     /** 一套「客户端身份」：Cookie 的 os/appver、header、UA 必须一致，否则服务端不认 */
     private data class Client(val os: String, val appver: String, val osver: String, val ua: String)
@@ -398,6 +410,121 @@ object NcmEapi {
         cache[id] = Cached(s, System.currentTimeMillis() + DEFAULT_TTL_SEC * 1000L - EXPIRE_SAFETY_MS)
     }
 
+    // ───────── 听歌记录（scrobble） ─────────
+
+    /**
+     * 把一次听歌记录写进网易云（最近播放 + 听歌排行）。
+     *
+     * ## 为什么不用旧接口
+     *
+     * 旧网页 `POST /weapi/feedback/weblog` 现在仍回 `{code:200,data:"success"}`，
+     * 但服务端已经**静默丢弃**，听歌排行 / 最近播放都不会变化。
+     * 当前桌面端改走 clientlog 域名的 EAPI：
+     *  1. `startplay` —— 写入「最近播放」；
+     *  2. `play` —— 累加「听歌排行」播放次数与时长。
+     *
+     * 两次都要发，Cookie/header 用 macOS 桌面端身份（os=osx），否则也会被忽略。
+     * 参考 YesPlayMusic 与 NeteaseCloudMusicApiEnhanced 的 scrobble 实现。
+     */
+    suspend fun scrobble(
+        session: NcmSession,
+        songId: Long,
+        playedSeconds: Int,
+        sourceId: Long = 0L
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (songId <= 0L || !session.hasCookies()) return@withContext false
+
+        val id = songId.toString()
+        val source = sourceId.coerceAtLeast(0L).toString()
+        val time = playedSeconds.coerceIn(1, 86_400)
+
+        fun baseEvent(): JSONObject = JSONObject().apply {
+            put("id", id)
+            put("type", "song")
+            put("mainsite", "1")
+            put("mainsiteWeb", "1")
+            put("content", "id=$source")
+        }
+
+        // 顺序不能反：startplay 写最近播放，play 才累计排行 / 时长。
+        val started = sendWeblog(session, "startplay", baseEvent())
+        val played = sendWeblog(
+            session,
+            "play",
+            baseEvent().apply {
+                put("download", 0)
+                put("end", "playend")
+                put("sourceId", source)
+                put("time", time)
+                put("wifi", 0)
+                put("source", "list")
+            }
+        )
+        started && played
+    }
+
+    private fun sendWeblog(session: NcmSession, action: String, event: JSONObject): Boolean {
+        val header = clientLogHeader(session)
+        val logs = JSONArray().put(
+            JSONObject().apply {
+                put("action", action)
+                put("json", event)
+            }
+        ).toString()
+        val payload = JSONObject().apply {
+            put("logs", logs)
+            put("e_r", false)
+            put("header", header)
+        }
+        val body = postEapi(
+            apiPath = WEBLOG_PATH,
+            payload = payload,
+            cookie = clientLogCookie(header),
+            ua = OSX_UA,
+            host = CLIENTLOG_BASE,
+            referer = null
+        ) ?: return false
+        val code = runCatching { JSONObject(body).optInt("code", 0) }.getOrDefault(0)
+        Log.d(TAG, "scrobble $action code=$code")
+        return code == 200
+    }
+
+    /** clientlog 要求把桌面端设备信息同时写进 body.header 与 Cookie。 */
+    private fun clientLogHeader(session: NcmSession): JSONObject {
+        val cookies = cookieMap(session)
+        val now = System.currentTimeMillis()
+        return JSONObject().apply {
+            put("osver", "15.5")
+            put("deviceId", clientLogDeviceId)
+            put("os", "osx")
+            put("appver", "3.1.10.5100")
+            put("versioncode", "140")
+            put("mobilename", "")
+            put("buildver", (now / 1000).toString())
+            put("resolution", "1920x1080")
+            put("__csrf", cookies["__csrf"].orEmpty())
+            put("channel", "netease")
+            put(
+                "requestId",
+                "${now}_${(0..9999).random().toString().padStart(4, '0')}"
+            )
+            cookies["MUSIC_U"]?.takeIf { it.isNotBlank() }?.let { put("MUSIC_U", it) }
+        }
+    }
+
+    private fun clientLogCookie(header: JSONObject): String {
+        val keys = header.keys()
+        val parts = ArrayList<String>()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = header.optString(key).orEmpty()
+            parts.add(
+                URLEncoder.encode(key, "UTF-8") + "=" + URLEncoder.encode(value, "UTF-8")
+            )
+        }
+        return parts.joinToString("; ")
+    }
+
     // ───────── 加密与传输 ─────────
 
     /**
@@ -416,18 +543,25 @@ object NcmEapi {
     }
 
     /** 发一次 EAPI；响应不带 `e_r=true`，服务端直接回明文 JSON */
-    private fun postEapi(apiPath: String, payload: JSONObject, cookie: String, ua: String): String? {
+    private fun postEapi(
+        apiPath: String,
+        payload: JSONObject,
+        cookie: String,
+        ua: String,
+        host: String = EAPI_BASE,
+        referer: String? = "https://music.163.com/"
+    ): String? {
         val eapiPath = apiPath.replaceFirst("/api/", "/eapi/")
         val params = encryptParams(apiPath, payload.toString())
         return runCatching {
-            val conn = (URL(EAPI_BASE + eapiPath).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(host + eapiPath).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = TIMEOUT
                 readTimeout = TIMEOUT
                 instanceFollowRedirects = false
                 doOutput = true
                 setRequestProperty("User-Agent", ua)
-                setRequestProperty("Referer", "https://music.163.com/")
+                if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                 if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
             }

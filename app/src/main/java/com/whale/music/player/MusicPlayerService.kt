@@ -31,6 +31,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.whale.music.MainActivity
 import com.whale.music.R
 import com.whale.music.data.repository.MusicRepository
+import com.whale.music.data.sync.NcmScrobbleTracker
 import com.whale.music.player.audio.EqProcessor
 import com.whale.music.player.audio.PcmTapProcessor
 import dagger.hilt.android.AndroidEntryPoint
@@ -56,6 +57,9 @@ class MusicPlayerService : MediaLibraryService() {
 
     @Inject
     lateinit var playerManager: MusicPlayerManager
+
+    @Inject
+    lateinit var scrobbleTracker: NcmScrobbleTracker
 
     private var mediaSession: MediaLibrarySession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -143,6 +147,9 @@ class MusicPlayerService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+
+        // 播放开始后由它把听歌记录写回网易云（未登录 / 设置里关闭时自动跳过）。
+        scrobbleTracker.start()
 
         setMediaNotificationProvider(
             StableMediaNotificationProvider(this) { songId ->

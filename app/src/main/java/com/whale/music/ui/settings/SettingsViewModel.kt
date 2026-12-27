@@ -8,6 +8,8 @@ import com.whale.music.data.lx.LxSourceManager
 import com.whale.music.data.remote.KwSource
 import com.whale.music.data.remote.LyricSource
 import com.whale.music.data.remote.RemoteMusicController
+import com.whale.music.data.sync.NcmLikedSync
+import com.whale.music.data.sync.NcmScrobbleTracker
 import com.whale.music.player.AudioPrefetcher
 import com.whale.music.player.MusicPlayerManager
 import com.whale.music.player.PlaybackPrefs
@@ -27,7 +29,9 @@ class SettingsViewModel @Inject constructor(
     private val memory: PlaybackMemory,
     private val controller: RemoteMusicController,
     private val lxManager: LxSourceManager,
-    private val playerManager: MusicPlayerManager
+    private val playerManager: MusicPlayerManager,
+    private val ncmLikedSync: NcmLikedSync,
+    private val ncmScrobbleTracker: NcmScrobbleTracker
 ) : ViewModel() {
 
     /** 已导入的 lx 音源脚本（实时流） */
@@ -52,6 +56,20 @@ class SettingsViewModel @Inject constructor(
         PlaybackPrefs.setPrefetchEnabled(enabled)
         if (enabled) playerManager.refreshPrefetch()
         else AudioPrefetcher.clear()
+    }
+
+    // ───────── 网易云同步 ─────────
+
+    val ncmAutoSyncEnabled = ncmLikedSync.autoSyncEnabled
+    val ncmScrobbleEnabled = ncmScrobbleTracker.enabled
+
+    fun setNcmAutoSyncEnabled(enabled: Boolean) {
+        ncmLikedSync.setAutoSyncEnabled(enabled)
+        if (enabled) ncmLikedSync.requestAutoSync()
+    }
+
+    fun setNcmScrobbleEnabled(enabled: Boolean) {
+        ncmScrobbleTracker.setEnabled(enabled)
     }
 
     /** 导入 lx 脚本（本地文件）；返回 null = 成功，否则是给用户看的原因 */

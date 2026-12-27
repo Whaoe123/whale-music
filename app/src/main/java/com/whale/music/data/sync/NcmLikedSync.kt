@@ -1,12 +1,22 @@
 package com.whale.music.data.sync
 
+import android.content.Context
 import com.whale.music.data.dao.CustomPlaylistDao
 import com.whale.music.data.model.CustomPlaylist
 import com.whale.music.data.model.CustomPlaylistSong
 import com.whale.music.ncm.NcmApi
 import com.whale.music.ncm.NcmSession
 import com.whale.music.ncm.NcmSongDto
+import com.whale.music.util.PlayerDebugLog
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -20,14 +30,22 @@ import javax.inject.Singleton
 @Singleton
 class NcmLikedSync @Inject constructor(
     private val session: NcmSession,
-    private val dao: CustomPlaylistDao
+    private val dao: CustomPlaylistDao,
+    @param:ApplicationContext private val context: Context
 ) {
     private val mutex = Mutex()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var autoSyncJob: Job? = null
+    private var autoSyncTriedThisProcess = false
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** Last successful sync time (ms), used for startup throttling. */
-    @Volatile
-    var lastSyncMs: Long = 0L
-        private set
+    private var lastAttemptMs: Long = prefs.getLong(KEY_LAST_ATTEMPT, 0L)
+    private var lastSuccessMs: Long = prefs.getLong(KEY_LAST_SUCCESS, 0L)
+    private var lastFailed: Boolean = prefs.getBoolean(KEY_LAST_FAILED, false)
+
+    /** 设置页「自动同步网易云收藏」开关，默认开启。 */
+    private val _autoSyncEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SYNC, true))
+    val autoSyncEnabled: StateFlow<Boolean> = _autoSyncEnabled.asStateFlow()
 
     data class Result(
         val count: Int,
@@ -38,15 +56,49 @@ class NcmLikedSync @Inject constructor(
         val ok: Boolean get() = error == null && count > 0
     }
 
+    fun setAutoSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_SYNC, enabled).apply()
+        _autoSyncEnabled.value = enabled
+    }
+
+    /**
+     * 打开 App / 回到前台时的后台自动同步。失败不弹窗、不打断播放，
+     * 只记一行调试日志；下一次回到前台（或手动同步）会重试。
+     *
+     * 每个进程第一次进入前台时强制检查一次（保留原来「冷启动补同步」的行为）；
+     * 同一进程内之后回到前台，按持久化时间节流（成功 5 分钟 / 失败 1 分钟），
+     * 进程被杀后时间仍在，避免频繁重启把网易接口打爆。
+     */
+    fun requestAutoSync() {
+        if (!_autoSyncEnabled.value || !session.hasCookies()) return
+        if (autoSyncJob?.isActive == true) return
+        val firstAttemptThisProcess = !autoSyncTriedThisProcess
+        autoSyncTriedThisProcess = true
+        autoSyncJob = scope.launch {
+            val result = runCatching { sync(force = firstAttemptThisProcess) }
+                .getOrElse { Result(0, "network_failed") }
+            when {
+                result.error == null -> PlayerDebugLog.log("NcmSync", "自动同步完成：${result.count} 首")
+                result.error != "throttled" && result.error != "not_logged_in" ->
+                    PlayerDebugLog.log("NcmSync", "自动同步失败：${result.error}")
+            }
+        }
+    }
+
     /**
      * Pull the whole liked playlist and write it into the library.
      * Returns the number of songs written, or an error message.
      */
     suspend fun sync(force: Boolean = false): Result = withContext(Dispatchers.IO) {
         mutex.withLock {
-            // 短时间内重复调用直接跳过（登录成功瞬间可能触发两次）
-            if (!force && System.currentTimeMillis() - lastSyncMs < 30_000L && lastSyncMs > 0L) {
-                return@withLock Result(0, "throttled")
+            val now = System.currentTimeMillis()
+            // 成功后的自动刷新间隔，以及失败后 1 分钟的重试间隔；
+            // 时间都落盘，进程重启后仍能节流 / 重试。
+            if (!force) {
+                val interval = if (lastFailed) AUTO_SYNC_RETRY_MS else AUTO_SYNC_INTERVAL_MS
+                if (lastAttemptMs > 0L && now - lastAttemptMs < interval) {
+                    return@withLock Result(0, "throttled")
+                }
             }
             if (!session.hasCookies()) {
                 return@withLock Result(0, "not_logged_in")
@@ -54,17 +106,20 @@ class NcmLikedSync @Inject constructor(
             val uid = session.profile.value?.userId
                 ?: session.refreshProfile()?.userId
             if (uid == null) {
+                recordAttempt(success = false)
                 return@withLock Result(0, "profile_failed")
             }
             val fetch = runCatching { NcmApi.likedSongsDetailed(session, uid) }.getOrElse {
+                recordAttempt(success = false)
                 return@withLock Result(0, "network_failed")
             }
             val songs = fetch.songs
             if (songs.isEmpty()) {
+                recordAttempt(success = false)
                 return@withLock Result(0, "empty")
             }
             writeLocked(songs)
-            lastSyncMs = System.currentTimeMillis()
+            recordAttempt(success = true)
             Result(songs.size, missing = fetch.missing, detail = fetch.diagnostics())
         }
     }
@@ -74,9 +129,21 @@ class NcmLikedSync @Inject constructor(
         mutex.withLock {
             if (songs.isEmpty()) return@withLock Result(0, "empty")
             writeLocked(songs)
-            lastSyncMs = System.currentTimeMillis()
+            recordAttempt(success = true)
             Result(songs.size)
         }
+    }
+
+    private fun recordAttempt(success: Boolean) {
+        val now = System.currentTimeMillis()
+        lastAttemptMs = now
+        lastFailed = !success
+        if (success) lastSuccessMs = now
+        prefs.edit()
+            .putLong(KEY_LAST_ATTEMPT, now)
+            .putLong(KEY_LAST_SUCCESS, lastSuccessMs)
+            .putBoolean(KEY_LAST_FAILED, lastFailed)
+            .apply()
     }
 
     /**
@@ -158,5 +225,19 @@ class NcmLikedSync @Inject constructor(
         }
         dao.replaceSongs(pid, rows)
         dao.setCover(pid, songs.firstOrNull()?.coverUrl.orEmpty())
+    }
+
+    private companion object {
+        const val PREFS = "whale_ncm_sync"
+        const val KEY_AUTO_SYNC = "liked_auto_sync"
+        const val KEY_LAST_ATTEMPT = "liked_last_attempt"
+        const val KEY_LAST_SUCCESS = "liked_last_success"
+        const val KEY_LAST_FAILED = "liked_last_failed"
+
+        /** 自动同步成功后的最小间隔 */
+        const val AUTO_SYNC_INTERVAL_MS = 5 * 60_000L
+
+        /** 自动同步失败后的重试间隔 */
+        const val AUTO_SYNC_RETRY_MS = 60_000L
     }
 }

@@ -95,6 +95,9 @@ fun SettingsScreen(
     // 播放体验（淡入淡出 / 预缓存后续歌曲）
     val fadeEnabled by viewModel.fadeEnabled.collectAsState()
     val prefetchEnabled by viewModel.prefetchEnabled.collectAsState()
+    // 网易云同步（收藏自动刷新 / 听歌记录）
+    val ncmAutoSyncEnabled by viewModel.ncmAutoSyncEnabled.collectAsState()
+    val ncmScrobbleEnabled by viewModel.ncmScrobbleEnabled.collectAsState()
     // 新版背景渲染（多光源 + 光晕 + 噪点）开关
     val stageBackgroundEnabled by viewModel.stageBackground.collectAsState()
     // 进度条流光风格 id（off / mach_cone / starlight / plasma）
@@ -103,6 +106,7 @@ fun SettingsScreen(
     var showTuning by remember { mutableStateOf(false) }
     // 分区折叠：默认全部收起，点标题展开（页面更整洁）
     var secPlay by rememberSaveable { mutableStateOf(false) }
+    var secNcm by rememberSaveable { mutableStateOf(false) }
     var secUi by rememberSaveable { mutableStateOf(false) }
     var secGlass by rememberSaveable { mutableStateOf(false) }
     var secUpdate by rememberSaveable { mutableStateOf(false) }
@@ -246,6 +250,64 @@ fun SettingsScreen(
                 Switch(
                     checked = prefetchEnabled,
                     onCheckedChange = { viewModel.setPrefetchEnabled(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = Color(0xFF60A5FA),
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                        uncheckedThumbColor = Color.White.copy(alpha = 0.7f)
+                    )
+                )
+            }
+        }
+
+        // ───────── 网易云同步 ─────────
+        SettingsCard(
+            title = "网易云同步",
+            expanded = secNcm,
+            onToggle = { secNcm = !secNcm }
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("自动同步网易云收藏", color = Color.White, fontSize = 15.sp)
+                    Text(
+                        "打开 App 时自动刷新「我喜欢的音乐」；之后回到前台，5 分钟内不重复请求。需先登录网易云",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Switch(
+                    checked = ncmAutoSyncEnabled,
+                    onCheckedChange = { viewModel.setNcmAutoSyncEnabled(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = Color(0xFF60A5FA),
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                        uncheckedThumbColor = Color.White.copy(alpha = 0.7f)
+                    )
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            SettingsDivider()
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("同步听歌记录", color = Color.White, fontSize = 15.sp)
+                    Text(
+                        "播放满 30 秒（短歌为一半）后，切歌时把歌曲和实际听歌时长写入网易云" +
+                            "「最近播放 / 听歌排行」；未登录或关闭时不发送",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Switch(
+                    checked = ncmScrobbleEnabled,
+                    onCheckedChange = { viewModel.setNcmScrobbleEnabled(it) },
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = Color(0xFF60A5FA),
                         uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
